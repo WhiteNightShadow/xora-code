@@ -1,5 +1,5 @@
 import type { Project, ThreadMeta } from '@xora/protocol';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { host } from '../host.ts';
 import { memberOf } from '../members.ts';
 import {
@@ -15,6 +15,7 @@ import {
     useApp,
     useStrings,
 } from '../store.ts';
+import { format } from '../strings.ts';
 import { confirmDialog } from './Confirm.tsx';
 import { Choices, Popover } from './Controls.tsx';
 import { Icon } from './Icon.tsx';
@@ -143,12 +144,19 @@ function ProjectGroup({
     const s = useStrings();
     // A thread is selected only while it is what the main area shows, not under a run, a board or a page.
     const selectedThreadId = useApp((state) =>
-        state.teamRunId || state.workflowRunId || state.teamsFor || state.membersOpen || state.chiefOpen
+        state.teamRunId ||
+        state.workflowRunId ||
+        state.teamsFor ||
+        state.membersOpen ||
+        state.chiefOpen ||
+        state.newThreadFor
             ? undefined
             : state.selectedThreadId,
     );
+    const isDrafting = useApp((state) => state.newThreadFor === project.id);
     const selectedProjectId = useApp((state) => state.selectedProjectId);
     const [showArchived, setShowArchived] = useState(false);
+    const [renaming, setRenaming] = useState<string | undefined>();
     // Team members' and workflow steps' threads are reached through their run, not listed one by one; subagents'
     // through the card in their parent's turn, unless that thread is gone; the chief's conversations through its
     // entry at the top (06 §23).
@@ -162,52 +170,145 @@ function ProjectGroup({
             !(thread.parent && threadMap[thread.parent.threadId]),
     );
     const archived = threads.filter((thread) => thread.archived && !isStandaloneChat(thread));
+    const finishRename = () => {
+        const name = renaming?.trim();
+        setRenaming(undefined);
+        if (name && name !== project.name) {
+            void attempt(() => host.call('project.update', { projectId: project.id, name }));
+        }
+    };
     return (
         <div className={`project${selectedProjectId === project.id ? ' is-current' : ''}`}>
             <div className="project__header">
-                <button type="button" className="project__toggle" onClick={onToggle} title={project.path}>
-                    <Icon name="chevronRight" size={12} className={`project__chevron${open ? ' is-open' : ''}`} />
-                    <span className="project__name">{project.name}</span>
-                    {project.git.branch && <span className="project__branch">{project.git.branch}</span>}
-                    {project.missing && <span className="project__missing">!</span>}
-                </button>
-                <Popover
-                    label={s.sidebar.create}
-                    placement="down"
-                    align="end"
-                    className="project__create"
-                    triggerClassName="icon-button"
-                    trigger={<Icon name="plus" size={14} />}
-                >
-                    {(close) => (
-                        <Choices
-                            value={undefined}
-                            options={[
-                                {
-                                    value: 'thread',
-                                    label: s.sidebar.createThread,
-                                    hint: s.sidebar.createThreadHint,
-                                    icon: 'message',
-                                },
-                                {
-                                    value: 'team',
-                                    label: s.sidebar.createTeam,
-                                    hint: s.sidebar.createTeamHint,
-                                    icon: 'users',
-                                },
-                            ]}
-                            onPick={(kind) => {
-                                close();
-                                if (kind === 'thread') openNewThread(project.id);
-                                else useApp.setState({ teamStartFor: project.id });
-                            }}
-                        />
-                    )}
-                </Popover>
+                {renaming !== undefined ? (
+                    <AutoFocusInput
+                        className="input project__rename"
+                        value={renaming}
+                        aria-label={s.sidebar.rename}
+                        onChange={(event) => setRenaming(event.target.value)}
+                        onBlur={finishRename}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Enter') finishRename();
+                            if (event.key === 'Escape') setRenaming(undefined);
+                        }}
+                    />
+                ) : (
+                    <>
+                        <button type="button" className="project__toggle" onClick={onToggle} title={project.path}>
+                            <Icon
+                                name="chevronRight"
+                                size={12}
+                                className={`project__chevron${open ? ' is-open' : ''}`}
+                            />
+                            <span className="project__name">{project.name}</span>
+                            {project.git.branch && <span className="project__branch">{project.git.branch}</span>}
+                            {project.missing && <span className="project__missing">!</span>}
+                        </button>
+                        <Popover
+                            label={s.sidebar.create}
+                            placement="down"
+                            align="end"
+                            className="project__create"
+                            triggerClassName="icon-button"
+                            trigger={<Icon name="plus" size={14} />}
+                        >
+                            {(close) => (
+                                <Choices
+                                    value={undefined}
+                                    options={[
+                                        {
+                                            value: 'thread',
+                                            label: s.sidebar.createThread,
+                                            hint: s.sidebar.createThreadHint,
+                                            icon: 'message',
+                                        },
+                                        {
+                                            value: 'team',
+                                            label: s.sidebar.createTeam,
+                                            hint: s.sidebar.createTeamHint,
+                                            icon: 'users',
+                                        },
+                                    ]}
+                                    onPick={(kind) => {
+                                        close();
+                                        if (kind === 'thread') openNewThread(project.id);
+                                        else useApp.setState({ teamStartFor: project.id });
+                                    }}
+                                />
+                            )}
+                        </Popover>
+                        <Popover
+                            label={s.common.more}
+                            placement="down"
+                            align="end"
+                            className="project__more"
+                            triggerClassName="icon-button"
+                            trigger={<Icon name="more" size={14} />}
+                        >
+                            {(close) => (
+                                <div className="menu-list">
+                                    {!project.missing && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                close();
+                                                void attempt(() =>
+                                                    host.call('system.open', { kind: 'reveal', target: project.path }),
+                                                );
+                                            }}
+                                        >
+                                            <Icon name="folder" size={14} /> {s.sidebar.revealProject}
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            close();
+                                            setRenaming(project.name);
+                                        }}
+                                    >
+                                        <Icon name="pencil" size={14} /> {s.sidebar.rename}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="is-danger"
+                                        onClick={async () => {
+                                            close();
+                                            if (
+                                                await confirmDialog(
+                                                    format(s.sidebar.confirmRemoveProject, { project: project.name }),
+                                                )
+                                            ) {
+                                                void attempt(() =>
+                                                    host.call('project.remove', { projectId: project.id }),
+                                                );
+                                            }
+                                        }}
+                                    >
+                                        <Icon name="trash" size={14} /> {s.sidebar.deleteProject}
+                                    </button>
+                                </div>
+                            )}
+                        </Popover>
+                    </>
+                )}
             </div>
             {open && (
                 <div className="project__threads">
-                    {active.length === 0 && <div className="project__empty">{s.sidebar.noThreads}</div>}
+                    {(isDrafting || active.length === 0) && (
+                        <div className={`thread-row${isDrafting ? ' is-selected' : ''}`}>
+                            <button
+                                type="button"
+                                className="thread-row__main"
+                                onClick={() => openNewThread(project.id)}
+                            >
+                                <span className="mark" />
+                                <span className="thread-row__title">
+                                    {isDrafting ? s.newThread.title : s.sidebar.noThreads}
+                                </span>
+                            </button>
+                        </div>
+                    )}
                     {active.map((thread) => (
                         <ThreadRow key={thread.id} thread={thread} selected={thread.id === selectedThreadId} />
                     ))}
@@ -255,6 +356,7 @@ function ChiefNav({ open, onToggle }: { open: boolean; onToggle: () => void }) {
     const standaloneSelected = useApp(
         (state) =>
             !state.chiefOpen &&
+            !state.newThreadFor &&
             !state.teamRunId &&
             !state.workflowRunId &&
             !state.teamsFor &&
@@ -265,7 +367,16 @@ function ChiefNav({ open, onToggle }: { open: boolean; onToggle: () => void }) {
         Object.values(state.threads).some((thread) => isStandaloneChat(thread) && !thread.archived && thread.unread),
     );
     const threads = useApp((state) => state.threads);
-    const selectedThreadId = useApp((state) => (state.chiefOpen ? undefined : state.selectedThreadId));
+    const selectedThreadId = useApp((state) =>
+        state.chiefOpen ||
+        state.newThreadFor ||
+        state.teamRunId ||
+        state.workflowRunId ||
+        state.teamsFor ||
+        state.membersOpen
+            ? undefined
+            : state.selectedThreadId,
+    );
     const [showArchived, setShowArchived] = useState(false);
 
     const standalone = Object.values(threads).filter(
@@ -375,9 +486,24 @@ export function Sidebar() {
     const projects = useApp((state) => state.projects);
     const threadMap = useApp((state) => state.threads);
     const update = useApp((state) => state.update);
+    const newThreadFor = useApp((state) => state.newThreadFor);
     const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
     const [query, setQuery] = useState('');
     const [results, setResults] = useState<Array<{ threadId: string; title: string; snippet: string }> | undefined>();
+
+    useEffect(() => {
+        if (!newThreadFor) return;
+        setCollapsed((current) => {
+            if (!current[newThreadFor]) return current;
+            const next = { ...current, [newThreadFor]: false };
+            try {
+                localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
+            } catch {
+                // Ignore storage quota errors.
+            }
+            return next;
+        });
+    }, [newThreadFor]);
 
     const toggleCollapsed = (id: string) => {
         setCollapsed((current) => {

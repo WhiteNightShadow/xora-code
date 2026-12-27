@@ -32,13 +32,36 @@ export function NewThreadPage({ projectId }: { projectId: string }) {
     const models = useApp((state) => state.models);
     const settings = useApp((state) => state.settings);
     const [location, setLocation] = useState<'local' | 'worktree'>('local');
-    const [model, setModel] = useState(settings?.defaultModel ? key(settings.defaultModel) : '');
-    const [mode, setMode] = useState<PermissionMode>(settings?.defaultMode ?? 'ask');
+    const initialModelKey =
+        project?.defaults?.model &&
+        models.some(
+            (option) =>
+                option.connectionId === project.defaults?.model?.connectionId &&
+                option.model.id === project.defaults?.model?.model,
+        )
+            ? key(project.defaults.model)
+            : settings?.defaultModel &&
+                models.some(
+                    (option) =>
+                        option.connectionId === settings.defaultModel?.connectionId &&
+                        option.model.id === settings.defaultModel?.model,
+                )
+              ? key(settings.defaultModel)
+              : models[0]
+                ? key({ connectionId: models[0].connectionId, model: models[0].model.id })
+                : '';
+    const [model, setModel] = useState(initialModelKey);
+    const [mode, setMode] = useState<PermissionMode>(project?.defaults?.mode ?? settings?.defaultMode ?? 'ask');
     // The thinking level (thinking.ts): what is picked here, else the user's default, else the model's; only what
     // the model offers.
     const [effort, setEffort] = useState<Effort | ''>('');
-    const chosen = models.find(
+    const effectiveModel = models.some(
         (option) => key({ connectionId: option.connectionId, model: option.model.id }) === model,
+    )
+        ? model
+        : initialModelKey;
+    const chosen = models.find(
+        (option) => key({ connectionId: option.connectionId, model: option.model.id }) === effectiveModel,
     );
     const efforts = effortsOf(chosen?.model.reasoning);
     const effortValue = startingEffort(chosen?.model.reasoning, settings?.defaultEffort, effort);
@@ -89,7 +112,7 @@ export function NewThreadPage({ projectId }: { projectId: string }) {
             if (first) await selectThread(first.id);
             return;
         }
-        const ref = parse(model);
+        const ref = parse(effectiveModel);
         if (engine === 'xora' && agentId) {
             const thread = await attempt(() =>
                 host.call(
@@ -188,7 +211,16 @@ export function NewThreadPage({ projectId }: { projectId: string }) {
                         onChange={setMode}
                     />
                     {engine === 'xora' && !best && options.length > 0 && (
-                        <Select compact label={s.thread.model} value={model} options={options} onChange={setModel} />
+                        <Select
+                            compact
+                            label={s.thread.model}
+                            value={effectiveModel}
+                            options={options}
+                            onChange={(next) => {
+                                setModel(next);
+                                setEffort('');
+                            }}
+                        />
                     )}
                     {engine === 'xora' && !best && efforts.length > 1 && (
                         <Select

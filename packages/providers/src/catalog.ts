@@ -17,13 +17,14 @@ export const DEFAULT_MODEL_CONTEXT_WINDOW = 1_000_000;
 
 function inferVision(id: string): readonly InputModality[] {
     const lower = id.toLowerCase();
-    if (/(^|[./:_-])claude-(2|instant)/.test(lower) || /^(minimax-m[12]|abab)/.test(lower)) {
+    if (/(^|[./:_-])claude-(2|instant)/.test(lower) || /^(minimax-m[123]|abab)/.test(lower)) {
         return ['text'];
     }
     if (
         /(^|[-_.:])(vl\d*|vlm|vision|omni|ocr)([-_.:]|$)|vision/.test(lower) ||
+        /(^|[./:_-])minimax-m([4-9]|\d{2})/.test(lower) ||
         /(^|[./:_-])claude/.test(lower) ||
-        /^gemini|^gemma-?3/.test(lower) ||
+        /(^|[./:_-])(gemini|gemma-?3)/.test(lower) ||
         /^(chatgpt-4o|gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-[5-9]|o[34])/.test(lower)
     ) {
         return ['text', 'image'];
@@ -33,25 +34,29 @@ function inferVision(id: string): readonly InputModality[] {
 
 /**
  * Infers vendor family, window, vision and protocol quirks from a model ID when used via a custom / relay connection
- * (e.g. `MiniMax-M3`, `MiniMax-M2.7`, `claude-sonnet-4-5`, `deepseek-chat`, `glm-5`), while keeping unknown IDs
- * conservative.
+ * (e.g. `MiniMax-M4`, `MiniMax-M3`, `MiniMax-M2.7`, `claude-sonnet-4-5`, `deepseek-chat`, `glm-5`), while keeping
+ * unknown IDs conservative.
  */
 export function inferModelInfo(id: string, contextWindow?: number, maxOutput?: number): ModelInfo {
     const lower = id.toLowerCase();
+    const bare = lower.replace(/^.*[/:]/, '');
     const input = inferVision(id);
-    if (/^(minimax|abab)/i.test(id)) {
-        const isM3 = /^minimax-m3/i.test(id);
-        const hasEffort = /^minimax-m3\.\d/i.test(id);
+    if (/^(minimax|abab)/.test(bare)) {
+        const isM3Plus = /^minimax-m([3-9]|\d{2})/.test(bare);
+        const isM4Plus = /^minimax-m([4-9]|\d{2})/.test(bare);
+        // Only exact MiniMax-M3 accepts `thinking: { type: 'disabled' }`; M2.x, M3.1+, and M4+ require adaptive thinking.
+        const canToggleOff = /^minimax-m3(?:-highspeed)?$/.test(bare);
+        const hasEffort = /^minimax-m(3\.\d|[4-9]|\d{2})/.test(bare);
         return {
             id,
             name: id,
             family: 'minimax',
-            contextWindow: contextWindow ?? (isM3 ? 1_000_000 : 204_800),
-            maxOutput: maxOutput ?? (isM3 ? 131_072 : 65_536),
+            contextWindow: contextWindow ?? (isM3Plus ? 1_000_000 : 204_800),
+            maxOutput: maxOutput ?? (isM4Plus ? 262_144 : isM3Plus ? 131_072 : 65_536),
             input,
             reasoning: hasEffort
-                ? { mode: 'always', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high' }
-                : { mode: 'toggle', efforts: ['high'], defaultEffort: 'high' },
+                ? { mode: 'always', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'max' }
+                : { mode: canToggleOff ? 'toggle' : 'always', efforts: ['high'], defaultEffort: 'high' },
             tools: true,
             quirks: {
                 reasoningField: 'reasoning_content',
@@ -73,6 +78,36 @@ export function inferModelInfo(id: string, contextWindow?: number, maxOutput?: n
             input,
             reasoning: { mode: 'none', efforts: [], defaultEffort: 'off' },
             tools: true,
+        };
+    }
+    if (/(^|[./:_-])gemini/i.test(lower)) {
+        const isGen3Or4 = /(^|[./:_-])gemini-[34](?:[.-]|$)/i.test(lower);
+        const hasXHigh = /gemini-4-(neon|hydrogen)/i.test(lower);
+        const canToggleOff =
+            isGen3Or4 && !/flash-lite|gemini-4-(carbon|neon|argon)|gemini-3(?:\.\d+)?-pro/i.test(lower);
+        return {
+            id,
+            name: id,
+            family: 'gemini',
+            contextWindow: contextWindow ?? 1_048_576,
+            maxOutput: maxOutput ?? 65_536,
+            input,
+            reasoning: isGen3Or4
+                ? {
+                      mode: canToggleOff ? 'toggle' : 'always',
+                      efforts: hasXHigh ? ['low', 'medium', 'high', 'max'] : ['low', 'medium', 'high'],
+                      defaultEffort: 'medium',
+                  }
+                : { mode: 'none', efforts: [], defaultEffort: 'off' },
+            tools: true,
+            ...(isGen3Or4
+                ? {
+                      quirks: {
+                          thinking: { kind: 'gemini' },
+                          ...(hasXHigh ? { effortMap: { max: 'xhigh' } } : {}),
+                      },
+                  }
+                : {}),
         };
     }
     if (/^deepseek/i.test(lower)) {
@@ -210,6 +245,19 @@ export function hasVersionSegment(baseUrl: string): boolean {
     return /\/v\d+[a-z]*(?:\.\d+)?(?:\/|$)/i.test(pathPart);
 }
 
+function normalizeGoogleOpenAiUrl(baseUrl: string, wire: Wire): string {
+    if (wire !== 'openai_chat') {
+        return baseUrl;
+    }
+    if (/^https?:\/\/generativelanguage\.googleapis\.com$/i.test(baseUrl)) {
+        return `${baseUrl}/v1beta/openai`;
+    }
+    if (/^https?:\/\/generativelanguage\.googleapis\.com\/v\d+[a-z]*$/i.test(baseUrl)) {
+        return `${baseUrl}/openai`;
+    }
+    return baseUrl;
+}
+
 /** The wire and base URL a connection talks to: the user's override, else the preset endpoint for that wire. */
 export function endpointFor(connection: ProviderConnection): Endpoint {
     const { preset } = connection;
@@ -217,14 +265,14 @@ export function endpointFor(connection: ProviderConnection): Endpoint {
     const wire =
         connection.wire ??
         (userUrl && /\/anthropic(?:\/v1)?$/i.test(userUrl) ? 'anthropic_messages' : preset.defaultWire);
-    const baseUrl = userUrl || preset.endpoints[wire];
-    if (!baseUrl) {
+    const rawBaseUrl = userUrl || preset.endpoints[wire];
+    if (!rawBaseUrl) {
         throw new ProviderError(`${preset.name} has no ${wire} endpoint; set a base URL`, {
             errorClass: 'invalid_request',
             provider: preset.id,
         });
     }
-    return { wire, baseUrl: baseUrl.replace(/\/+$/, '') };
+    return { wire, baseUrl: normalizeGoogleOpenAiUrl(rawBaseUrl.replace(/\/+$/, ''), wire) };
 }
 
 /** Full URL of an operation, tolerating base URLs that already end in `/v1` or in the operation itself. */

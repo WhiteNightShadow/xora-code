@@ -4276,7 +4276,7 @@ export class TeamService {
     /** 06 §24: when the user only reads results, the supervisor plans no checks that would ask them. */
     #quietBrief(): string {
         return this.#deps.settings.get().approvals.reviewer === 'supervisor'
-            ? '\n\n<user_attention>\nThe user only reads results. Approvals are decided by a supervisor on their behalf; only mass deletion and dropping a database reach them. Do not plan manual checks or reviews by a human unless the user asked for one: make every acceptance check a command or a review by a member.\n</user_attention>'
+            ? '\n\n<user_attention>\nThe user only reads results. All approvals (high-risk and destructive checks included) are decided by a supervisor on their behalf with full allow/deny authority. Do not plan manual checks or reviews by a human unless the user explicitly asked for one: make every acceptance check a command or a review by a member.\n</user_attention>'
             : '';
     }
 

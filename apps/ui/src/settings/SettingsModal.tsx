@@ -143,9 +143,23 @@ const CURATED_PRESET_IDS = [
 ] as const;
 
 const QUICK_MODELS_BY_PRESET: Readonly<Record<string, readonly string[]>> = {
-    'custom-openai': ['MiniMax-M3', 'MiniMax-M2.7', 'deepseek-chat', 'claude-sonnet-4-5', 'gpt-4.1'],
-    'custom-anthropic': ['claude-sonnet-4-5', 'claude-opus-4-7', 'MiniMax-M3', 'MiniMax-M2.7'],
-    gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    'custom-openai': [
+        'MiniMax-M4',
+        'MiniMax-M3.1-Flash',
+        'gemini-4-carbon',
+        'gemini-4-hydrogen',
+        'deepseek-chat',
+        'claude-sonnet-4-5',
+        'gpt-4.1',
+    ],
+    'custom-anthropic': ['claude-sonnet-4-5', 'claude-opus-4-7', 'MiniMax-M4', 'MiniMax-M3.1-Flash'],
+    gemini: [
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-3-flash-preview',
+        'gemini-4-hydrogen',
+        'gemini-4-carbon',
+    ],
 };
 
 const MAX_PICKER_DOM_ITEMS = 120;

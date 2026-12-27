@@ -58,8 +58,8 @@ function header(headers: HeaderSource | undefined, name: string): string | undef
     return key === undefined ? undefined : record[key];
 }
 
-/** Reads `retry-after-ms`, then `retry-after` in seconds or as an HTTP date. */
-export function parseRetryAfter(headers: HeaderSource | undefined, now = Date.now()): number | undefined {
+/** Reads `retry-after-ms`, then `retry-after` in seconds or as an HTTP date, then `retry in Xs` in the body. */
+export function parseRetryAfter(headers: HeaderSource | undefined, now = Date.now(), text = ''): number | undefined {
     const millis = header(headers, 'retry-after-ms')?.trim();
     if (millis) {
         const value = Number(millis);
@@ -68,15 +68,24 @@ export function parseRetryAfter(headers: HeaderSource | undefined, now = Date.no
         }
     }
     const raw = header(headers, 'retry-after')?.trim();
-    if (!raw) {
-        return undefined;
+    if (raw) {
+        const seconds = Number(raw);
+        if (Number.isFinite(seconds)) {
+            return seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+        }
+        const date = Date.parse(raw);
+        if (!Number.isNaN(date)) {
+            return Math.max(0, date - now);
+        }
     }
-    const seconds = Number(raw);
-    if (Number.isFinite(seconds)) {
-        return seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+    const bodyMatch = /\bretry (?:in|after)\s+(\d+(?:\.\d+)?)\s*s\b/i.exec(text);
+    if (bodyMatch?.[1]) {
+        const seconds = Number(bodyMatch[1]);
+        if (Number.isFinite(seconds) && seconds >= 0) {
+            return Math.ceil(seconds * 1000);
+        }
     }
-    const date = Date.parse(raw);
-    return Number.isNaN(date) ? undefined : Math.max(0, date - now);
+    return undefined;
 }
 
 const REQUEST_ID_HEADERS = ['x-request-id', 'request-id', 'x-trace-id', 'trace-id'];
@@ -95,15 +104,21 @@ export function requestIdFrom(headers: HeaderSource | undefined): string | undef
 const STANDARD_TYPES: Readonly<Record<string, ErrorClass>> = {
     authentication_error: 'auth',
     invalid_api_key: 'auth',
+    UNAUTHENTICATED: 'auth',
     permission_error: 'permission',
+    PERMISSION_DENIED: 'permission',
     not_found_error: 'not_found',
     model_not_found: 'not_found',
+    NOT_FOUND: 'not_found',
     rate_limit_error: 'rate_limit',
     rate_limit_exceeded: 'rate_limit',
     overloaded_error: 'overloaded',
+    UNAVAILABLE: 'overloaded',
     api_error: 'server',
     server_error: 'server',
+    INTERNAL: 'server',
     timeout_error: 'timeout',
+    DEADLINE_EXCEEDED: 'timeout',
     request_too_large: 'context_length',
     context_length_exceeded: 'context_length',
     billing_error: 'quota',
@@ -114,6 +129,8 @@ const CONTEXT_PATTERN =
     /context[ _-]?(length|window|size)|maximum context|too many tokens|prompt is too long|prompt too long|token length too long|exceeded model token limit|maximum prompt length|exceeds the maximum number of tokens|total message size|超长|超出.{0,8}上下文|上下文.{0,8}(超|过长)/i;
 const QUOTA_PATTERN =
     /insufficient[_ -]?(quota|balance|funds)|exceeded your current quota|\bquota\b|\bbalance\b|\bcredits?\b|billing|usage limit|limit exhausted|余额|欠费|额度|配额|用量上限/i;
+/** Google Paid-only (`limit: 0`) and daily RPD caps (`requests per day`) cannot be cleared by short retries. */
+const HARD_QUOTA_PATTERN = /\blimit:\s*0\b|\brequests?\s+per[ -]?day\b/i;
 const RATE_PATTERN =
     /rate[ _-]?limit|per[ -]?(minute|second)|\b(rpm|tpm|rps|qps)\b|concurren|too many requests|try again in|retry in|retry after/i;
 const OVERLOAD_PATTERN = /overload|capacity|busy|过载|繁忙|访问量过大|负载较高|集群负载/i;
@@ -131,9 +148,10 @@ function codeText(value: unknown): string | undefined {
     return number === undefined ? asString(value) || undefined : String(number);
 }
 
-/** Extracts the message and the codes from the error layouts vendors use. */
+/** Extracts the message and the codes from the error layouts vendors use (including Google's `[{ error: ... }]`). */
 export function readErrorBody(body: unknown): ErrorBody {
-    const value = typeof body === 'string' ? (parseJson(body) ?? body) : body;
+    const parsed = typeof body === 'string' ? (parseJson(body) ?? body) : body;
+    const value = Array.isArray(parsed) ? (parsed.find(isRecord) ?? parsed) : parsed;
     if (typeof value === 'string') {
         const text = value.trim();
         return { codes: [], ...(text ? { message: text.slice(0, 2000) } : {}) };
@@ -145,9 +163,11 @@ export function readErrorBody(body: unknown): ErrorBody {
     const codes = [
         codeText(nested?.code),
         codeText(nested?.type),
+        codeText(nested?.status),
         codeText(value.code),
         // Anthropic wraps errors in `{type: 'error', error: {...}}`.
         value.type === 'error' ? undefined : codeText(value.type),
+        codeText(value.status),
         codeText(value.error_code),
     ].filter((code): code is string => code !== undefined);
     const message =
@@ -198,7 +218,9 @@ function classifyByStatus(status: number | undefined, text: string): ErrorClass 
             if (OVERLOAD_PATTERN.test(text)) {
                 return 'overloaded';
             }
-            return QUOTA_PATTERN.test(text) && !RATE_PATTERN.test(text) ? 'quota' : 'rate_limit';
+            return HARD_QUOTA_PATTERN.test(text) || (QUOTA_PATTERN.test(text) && !RATE_PATTERN.test(text))
+                ? 'quota'
+                : 'rate_limit';
         case 503:
         case 529:
             return 'overloaded';
@@ -276,8 +298,9 @@ export function classifyError(input: ErrorInput): ProviderError {
         errorClass = code === undefined ? undefined : STANDARD_TYPES[code];
     }
     code ??= body.codes[0];
-    errorClass ??= classifyByStatus(status, `${body.codes.join(' ')} ${body.message ?? ''}`);
-    const retryAfterMs = parseRetryAfter(input.headers);
+    const combinedText = `${body.codes.join(' ')} ${body.message ?? ''}`;
+    errorClass ??= classifyByStatus(status, combinedText);
+    const retryAfterMs = parseRetryAfter(input.headers, Date.now(), body.message ?? '');
     const message = body.message ?? (status === undefined ? `${errorClass} error` : `HTTP ${status}`);
     return new ProviderError(message, {
         ...base,

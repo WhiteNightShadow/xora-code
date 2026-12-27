@@ -170,6 +170,78 @@ describe('classifyError with vendor codes', () => {
         );
         expect(overloaded).toMatchObject({ errorClass: 'overloaded', retryable: true, code: '2064' });
     });
+
+    it('unwraps Google Gemini array-wrapped error payloads and distinguishes limit: 0 from Free-Tier RPM', () => {
+        const paidOnly = classify(
+            429,
+            JSON.stringify([
+                {
+                    error: {
+                        code: 429,
+                        message:
+                            'You exceeded your current quota, please check your plan and billing details.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0\nPlease retry in 25s.',
+                        status: 'RESOURCE_EXHAUSTED',
+                    },
+                },
+            ]),
+        );
+        expect(paidOnly).toMatchObject({
+            errorClass: 'quota',
+            retryable: false,
+        });
+        expect(paidOnly.message).toContain('You exceeded your current quota');
+
+        const rpm = classify(
+            429,
+            JSON.stringify([
+                {
+                    error: {
+                        code: 429,
+                        message:
+                            'You exceeded your current quota, please check your plan and billing details.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 5\nPlease retry in 22.4s.',
+                        status: 'RESOURCE_EXHAUSTED',
+                    },
+                },
+            ]),
+        );
+        expect(rpm).toMatchObject({
+            errorClass: 'rate_limit',
+            retryable: true,
+            retryAfterMs: 22_400,
+        });
+
+        const dailyCap = classify(
+            429,
+            JSON.stringify([
+                {
+                    error: {
+                        code: 429,
+                        message:
+                            'You exceeded your current quota.\n* Quota exceeded for metric: generate_content_free_tier_requests, limit: 20, description: Generate content requests per day limit exceeded on Free Tier. Please retry in 59m56s.',
+                        status: 'RESOURCE_EXHAUSTED',
+                    },
+                },
+            ]),
+        );
+        expect(dailyCap).toMatchObject({
+            errorClass: 'quota',
+            retryable: false,
+        });
+
+        const spike = classify(
+            503,
+            JSON.stringify([
+                {
+                    error: {
+                        code: 503,
+                        message: 'This model is currently experiencing high demand.',
+                        status: 'UNAVAILABLE',
+                    },
+                },
+            ]),
+        );
+        expect(spike).toMatchObject({ errorClass: 'overloaded', retryable: true });
+    });
 });
 
 describe('classifyError for thrown errors', () => {

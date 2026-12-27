@@ -200,7 +200,15 @@ export function ChiefHome() {
                     />
                     <div className="composer__bar chief-home__bar">
                         <AgentRolePicker value={agentId} onChange={setAgentId} placement="up" />
-                        <ModelChooser placement="up" value={model} onChange={setPicked} empty={s.chief.autoModel} />
+                        <ModelChooser
+                            placement="up"
+                            value={model}
+                            onChange={(next) => {
+                                setPicked(next);
+                                setEffort('');
+                            }}
+                            empty={s.chief.autoModel}
+                        />
                         <EffortChooser placement="up" model={model} value={effortValue} onChange={setEffort} />
                         <span className="composer__spacer chief-home__spacer" />
                         <button

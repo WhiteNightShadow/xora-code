@@ -68,6 +68,8 @@ function thinkingFields(model: ModelInfo, quirks: Quirks, plan: ThinkingPlan, ma
         case 'kimi':
         case 'openai':
             return plan.on ? effort(plan.vendorEffort) : {};
+        case 'minimax':
+            return plan.on ? {} : { thinking: { type: 'disabled' } };
         default:
             return {};
     }

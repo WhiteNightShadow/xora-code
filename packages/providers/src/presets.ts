@@ -417,13 +417,6 @@ const UNVERIFIED: readonly ProviderPreset[] = [
         url: 'https://api.openai.com/v1',
         quirks: { thinking: { kind: 'openai' }, maxTokensField: 'max_completion_tokens', usage: 'openai' },
     }),
-    openAiCompatible({
-        id: 'gemini',
-        name: 'Google Gemini (OpenAI compatible)',
-        vendor: 'google',
-        url: 'https://generativelanguage.googleapis.com/v1beta/openai',
-        quirks: { thinking: { kind: 'openai' }, usage: 'openai' },
-    }),
     openAiCompatible({ id: 'xai', name: 'xAI', vendor: 'xai', url: 'https://api.x.ai/v1' }),
     openAiCompatible({
         id: 'openrouter',
@@ -541,6 +534,19 @@ function minimaxM2(id: string, name: string): ModelInfo {
 
 const MINIMAX_MODELS: readonly ModelInfo[] = [
     {
+        // Flagship multimodal reasoning model: adaptive thinking is always on (`thinking: disabled` and
+        // `reasoning_effort: none` return 2013). Effort goes low, medium, high, xhigh, max; default is max.
+        id: 'MiniMax-M4',
+        name: 'MiniMax M4',
+        family: 'minimax',
+        contextWindow: 1_000_000,
+        maxOutput: 262_144,
+        input: ['text', 'image'],
+        reasoning: { mode: 'always', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'max' },
+        tools: true,
+        verified: '2026-12-04',
+    },
+    {
         // Always thinks (adaptive): `thinking: disabled` and `reasoning_effort: none` are a 400. Its effort goes
         // low, medium, high, xhigh, max; the default is max.
         id: 'MiniMax-M3.1-Flash',
@@ -572,6 +578,7 @@ const MINIMAX_MODELS: readonly ModelInfo[] = [
     minimaxM2('MiniMax-M2.5-highspeed', 'MiniMax M2.5 Highspeed'),
     minimaxM2('MiniMax-M2.1', 'MiniMax M2.1'),
     minimaxM2('MiniMax-M2.1-highspeed', 'MiniMax M2.1 Highspeed'),
+    minimaxM2('MiniMax-M2', 'MiniMax M2'),
 ];
 
 /** MiniMax business error codes (platform.minimaxi.com / platform.minimax.io error code table). */
@@ -619,6 +626,110 @@ function minimax(region: Region): ProviderPreset {
     };
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// gemini
+
+const GEMINI_CHECKED = '2026-12-04';
+const GEMINI_XHIGH_QUIRKS: Quirks = { effortMap: { max: 'xhigh' } };
+
+const GEMINI_MODELS: readonly ModelInfo[] = [
+    {
+        // Listed first so `testConnection` succeeds in ~1s on Free Tier without consuming Hydrogen's 20/day cap.
+        id: 'gemini-3.5-flash-lite',
+        name: 'Gemini 3.5 Flash Lite',
+        family: 'gemini',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        input: ['text', 'image'],
+        reasoning: { mode: 'always', efforts: ['low', 'medium', 'high'], defaultEffort: 'low' },
+        tools: true,
+        verified: GEMINI_CHECKED,
+    },
+    {
+        id: 'gemini-3.5-flash',
+        name: 'Gemini 3.5 Flash',
+        family: 'gemini',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        input: ['text', 'image'],
+        reasoning: { mode: 'toggle', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        tools: true,
+        verified: GEMINI_CHECKED,
+    },
+    {
+        id: 'gemini-3-flash-preview',
+        name: 'Gemini 3 Flash',
+        family: 'gemini',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        input: ['text', 'image'],
+        reasoning: { mode: 'toggle', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        tools: true,
+        verified: GEMINI_CHECKED,
+    },
+    {
+        // Supports `none`..`xhigh` on `/v1beta/openai` (Free Tier: 20 RPD; Paid Tier: full quota).
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        family: 'gemini',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        input: ['text', 'image'],
+        reasoning: { mode: 'toggle', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' },
+        tools: true,
+        quirks: GEMINI_XHIGH_QUIRKS,
+        pricing: 'gemini-4-hydrogen@2026-12',
+        verified: GEMINI_CHECKED,
+    },
+    {
+        // Official successor to `gemini-4-argon`; requires Paid Tier (`Cloud Billing`).
+        id: 'gemini-4-carbon',
+        name: 'Gemini 4 Carbon (Argon 升级版)',
+        family: 'gemini',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        input: ['text', 'image'],
+        reasoning: { mode: 'always', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+        tools: true,
+        pricing: 'gemini-4-carbon@2026-12',
+        verified: GEMINI_CHECKED,
+    },
+    {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        family: 'gemini',
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+        input: ['text', 'image'],
+        reasoning: { mode: 'always', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high' },
+        tools: true,
+        quirks: GEMINI_XHIGH_QUIRKS,
+        pricing: 'gemini-4-neon@2026-12',
+        verified: GEMINI_CHECKED,
+    },
+];
+
+const gemini: ProviderPreset = {
+    id: 'gemini',
+    name: 'Google Gemini',
+    vendor: 'google',
+    channel: 'api',
+    endpoints: { openai_chat: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+    defaultWire: 'openai_chat',
+    auth: 'bearer',
+    models: GEMINI_MODELS,
+    quirks: {
+        thinking: { kind: 'gemini' },
+        usage: 'openai',
+    },
+    links: {
+        docs: 'https://ai.google.dev/gemini-api/docs/openai',
+        keys: 'https://aistudio.google.com/apikey',
+        pricing: 'https://ai.google.dev/gemini-api/docs/pricing',
+    },
+    verified: GEMINI_CHECKED,
+};
+
 /** All built-in presets, verified ones first. */
 export const PRESETS: readonly ProviderPreset[] = [
     deepseek,
@@ -633,5 +744,6 @@ export const PRESETS: readonly ProviderPreset[] = [
     minimax('cn'),
     minimax('global'),
     anthropic,
+    gemini,
     ...UNVERIFIED,
 ];

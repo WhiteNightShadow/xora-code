@@ -283,6 +283,98 @@ describe('reasoning echo', () => {
         await completeModel(connection, request('relay-model', { messages: [user('q'), done.message, user('again')] }));
         expect(sentAssistant()).toEqual({ role: 'assistant', content: 'answer', reasoning: 'because' });
     });
+
+    it('round-trips Gemini thought_signature on tool_calls and strips it on cross-vendor fallback', async () => {
+        server().enqueue({
+            events: [
+                sseFrame({
+                    id: 'g1',
+                    object: 'chat.completion.chunk',
+                    choices: [
+                        {
+                            index: 0,
+                            delta: {
+                                role: 'assistant',
+                                tool_calls: [
+                                    {
+                                        id: 'call_g1',
+                                        type: 'function',
+                                        function: { name: 'read', arguments: '{"path":"a.txt"}' },
+                                        extra_content: { google: { thought_signature: 'sig_gemini_4' } },
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                }),
+                sseFrame({
+                    id: 'g1',
+                    object: 'chat.completion.chunk',
+                    choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: 'stop' }],
+                    usage: { prompt_tokens: 96, completion_tokens: 19, total_tokens: 143 },
+                }),
+                sseFrame('[DONE]'),
+            ],
+        });
+        const geminiConn = connect('gemini', server());
+        const turn1 = await completeModel(geminiConn, request('gemini-4-hydrogen', { tools: [READ_TOOL] }));
+        expect(turn1.stopReason).toBe('tool_use');
+        expect(turn1.usage).toEqual({
+            inputTokens: 96,
+            cachedTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 47,
+            reasoningTokens: 28,
+        });
+        expect(turn1.message.content).toEqual([
+            {
+                type: 'tool_call',
+                id: 'call_g1',
+                name: 'read',
+                arguments: '{"path":"a.txt"}',
+                thoughtSignature: 'sig_gemini_4',
+            },
+        ]);
+
+        const turn2Messages: Message[] = [user('read a.txt'), turn1.message, toolResult('call_g1', 'hello')];
+        const geminiBody = body(offline('gemini'), 'gemini-4-hydrogen', {
+            messages: turn2Messages,
+            tools: [READ_TOOL],
+        });
+        expect((geminiBody.messages as Array<Record<string, unknown>>)[2]).toEqual({
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+                {
+                    id: 'call_g1',
+                    type: 'function',
+                    function: { name: 'read', arguments: '{"path":"a.txt"}' },
+                    extra_content: { google: { thought_signature: 'sig_gemini_4' } },
+                },
+            ],
+        });
+
+        // Cross-vendor fallback to DeepSeek must NOT leak Google's extra_content into DeepSeek's tool_calls.
+        const fallbackBody = body(offline('deepseek'), 'deepseek-flash', {
+            messages: turn2Messages,
+            tools: [READ_TOOL],
+        });
+        expect((fallbackBody.messages as Array<Record<string, unknown>>)[2]).toEqual({
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+                { id: 'call_g1', type: 'function', function: { name: 'read', arguments: '{"path":"a.txt"}' } },
+            ],
+        });
+
+        // Gemini toggle-off sends explicit `reasoning_effort: "none"`, while `max` maps to `"xhigh"`.
+        expect(body(offline('gemini'), 'gemini-4-hydrogen', { effort: 'off' })).toMatchObject({
+            reasoning_effort: 'none',
+        });
+        expect(body(offline('gemini'), 'gemini-4-hydrogen', { effort: 'max' })).toMatchObject({
+            reasoning_effort: 'xhigh',
+        });
+    });
 });
 
 describe('thinking and effort', () => {
@@ -329,7 +421,12 @@ describe('thinking and effort', () => {
     });
 
     it('minimax splits the thinking off the answer and controls it per model', () => {
-        // M3.1-Flash always thinks: effort low..max, "off" is its weakest level, never `thinking: disabled`.
+        // M4 and M3.1-Flash always think: effort low..max, "off" is their weakest level, never `thinking: disabled`.
+        const m4 = (effort?: Effort) =>
+            body(offline('minimax-cn'), 'MiniMax-M4', effort === undefined ? {} : { effort });
+        expect(m4()).toMatchObject({ reasoning_split: true, reasoning_effort: 'max' });
+        expect(m4('off')).toMatchObject({ reasoning_effort: 'low' });
+        expect(m4('off')).not.toHaveProperty('thinking');
         const flash = (effort?: Effort) =>
             body(offline('minimax-cn'), 'MiniMax-M3.1-Flash', effort === undefined ? {} : { effort });
         expect(flash()).toMatchObject({ reasoning_split: true, reasoning_effort: 'max' });

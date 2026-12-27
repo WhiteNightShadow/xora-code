@@ -13,7 +13,7 @@ import { Welcome } from './components/Welcome.tsx';
 import { WorkflowRunView } from './components/WorkflowRunView.tsx';
 import { RightPanel } from './panels/RightPanel.tsx';
 import { SettingsModal } from './settings/SettingsModal.tsx';
-import { uiLanguage, useApp, useStrings } from './store.ts';
+import { hasConnectedModel, uiLanguage, useApp, useStrings } from './store.ts';
 
 function Toasts() {
     const toasts = useApp((state) => state.toasts);
@@ -46,12 +46,7 @@ export function App() {
     const dispatchTo = useApp((state) => state.dispatchTo);
     const chiefOpen = useApp((state) => state.chiefOpen);
     // As soon as a model is connected, the default view is a Codex-style standalone chat (no project required).
-    const chiefHome = useApp((state) =>
-        state.connections.some(
-            (connection) =>
-                connection.hasKey || connection.presetId.startsWith('local') || connection.presetId === 'ollama',
-        ),
-    );
+    const chiefHome = useApp((state) => hasConnectedModel(state.connections));
     const runShown = Boolean(teamRunId || workflowRunId || teamsFor || membersOpen || chiefOpen);
     const splitIds = useApp((state) => state.split);
     const threads = useApp((state) => state.threads);

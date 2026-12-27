@@ -8,6 +8,7 @@ import {
     risksOf,
     rulePattern,
     sessionKey,
+    sessionKeysFor,
     urlHost,
 } from '../src/policy.ts';
 
@@ -190,6 +191,111 @@ describe('rules', () => {
     it('derives rule patterns from the first two words of a command', () => {
         expect(rulePattern(command)).toBe('pnpm test');
         expect(rulePattern(edit)).toBe('*');
+    });
+
+    it('generalizes session allows across approved external directories and safe dev runners without leaking', () => {
+        const wsRoot = '/Users/me/code/current-repo';
+        const wsContext = (allows: string[]): PolicyContext => ({
+            mode: 'full',
+            projectRoot: wsRoot,
+            projectId: 'p1',
+            rules: [],
+            sessionAllows: new Set(allows),
+            language: 'zh-CN',
+        });
+        const firstOutsideRead = facts({
+            toolName: 'read',
+            kind: 'read',
+            readOnly: true,
+            paths: ['/Users/me/code/sibling-repo/src/a.js'],
+            outside: ['/Users/me/code/sibling-repo/src/a.js'],
+        });
+        const allows = [
+            ...sessionKeysFor(firstOutsideRead, wsRoot),
+            ...sessionKeysFor(
+                facts({
+                    toolName: 'grep',
+                    kind: 'search',
+                    readOnly: true,
+                    paths: ['/Users/me/.agents/skills/pabox'],
+                    outside: ['/Users/me/.agents/skills/pabox'],
+                }),
+                wsRoot,
+            ),
+            ...sessionKeysFor(
+                facts({
+                    toolName: 'bash',
+                    kind: 'execute',
+                    readOnly: false,
+                    command: 'PYTHONPATH=. python3 scripts/a.py',
+                    readOnlyCommand: false,
+                    paths: [],
+                }),
+                wsRoot,
+            ),
+        ];
+        // Sibling repo and ~/.agents read-only calls are now covered for the session.
+        expect(
+            decide(
+                facts({
+                    paths: ['/Users/me/code/sibling-repo/lib/b.js'],
+                    outside: ['/Users/me/code/sibling-repo/lib/b.js'],
+                }),
+                wsContext(allows),
+            ).decision,
+        ).toBe('allow');
+        expect(
+            decide(
+                facts({
+                    paths: ['/Users/me/.agents/skills/other/SKILL.md'],
+                    outside: ['/Users/me/.agents/skills/other/SKILL.md'],
+                }),
+                wsContext(allows),
+            ).decision,
+        ).toBe('allow');
+        // Writing to the sibling repo or reading /etc/passwd still asks.
+        expect(
+            decide(
+                facts({
+                    toolName: 'write',
+                    kind: 'edit',
+                    readOnly: false,
+                    paths: ['/Users/me/code/sibling-repo/lib/b.js'],
+                    outside: ['/Users/me/code/sibling-repo/lib/b.js'],
+                }),
+                wsContext(allows),
+            ).decision,
+        ).toBe('ask');
+        expect(decide(facts({ paths: ['/etc/passwd'], outside: ['/etc/passwd'] }), wsContext(allows)).decision).toBe(
+            'ask',
+        );
+        // Another python3 script in workspace is covered, while chained destructive commands still ask.
+        expect(
+            decide(
+                facts({
+                    toolName: 'bash',
+                    kind: 'execute',
+                    readOnly: false,
+                    command: 'python3 scripts/b.py',
+                    readOnlyCommand: false,
+                    paths: [],
+                }),
+                { ...wsContext(allows), mode: 'ask' },
+            ).decision,
+        ).toBe('allow');
+        expect(
+            decide(
+                facts({
+                    toolName: 'bash',
+                    kind: 'execute',
+                    readOnly: false,
+                    command: 'python3 scripts/b.py && rm -rf dist',
+                    readOnlyCommand: false,
+                    paths: [],
+                }),
+                { ...wsContext(allows), mode: 'ask' },
+            ).decision,
+        ).toBe('ask');
     });
 });
 

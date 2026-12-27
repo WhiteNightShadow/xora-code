@@ -200,7 +200,13 @@ export const RiskSchema = z.enum([
 ]);
 export type Risk = z.infer<typeof RiskSchema>;
 
-export const ApprovalDecisionSchema = z.enum(['allow_once', 'allow_session', 'allow_always', 'deny']);
+export const ApprovalDecisionSchema = z.enum([
+    'allow_once',
+    'allow_session',
+    'allow_always',
+    'delegate_supervisor',
+    'deny',
+]);
 export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
 
 export const FileChangeSchema = z.object({

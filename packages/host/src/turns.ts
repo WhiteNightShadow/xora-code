@@ -1985,6 +1985,16 @@ export class TurnService {
                     },
                     // The supervisor handed it back: now it is the user's.
                     toUser,
+                    // Handed to the supervisor: the thread no longer blocks on the user.
+                    () => {
+                        if (
+                            this.#running.has(running.threadId) &&
+                            !running.abort.signal.aborted &&
+                            approvals.userPendingFor(running.threadId) === 0
+                        ) {
+                            threads.update(running.threadId, { status: 'running' }, { touch: false });
+                        }
+                    },
                 )
                 .then(resolve);
         });

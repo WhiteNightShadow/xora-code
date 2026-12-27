@@ -59,6 +59,24 @@ describe('listModels', () => {
         expect(error).toBeInstanceOf(ProviderError);
         expect(error).toMatchObject({ errorClass: 'auth', status: 401 });
     });
+
+    it('strips leading models/ prefix on Google Gemini model listings', async () => {
+        server().respondWith(() => ({
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                data: [
+                    { id: 'models/gemini-4-argon', display_name: 'Gemini 4 Argon' },
+                    { id: 'models/gemini-4-hydrogen', display_name: 'Gemini 4 Hydrogen' },
+                ],
+            }),
+        }));
+        const models = await listModels(connect('gemini', server()));
+        expect(models).toEqual([
+            { id: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+            { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ]);
+    });
 });
 
 describe('compareModels', () => {

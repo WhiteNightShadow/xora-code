@@ -3,7 +3,7 @@ import { bilingual, RpcError, RpcErrorCode } from '@xora/protocol';
 import type { XoraDatabase } from '@xora/storage';
 import type { Bus } from './bus.ts';
 import { newId } from './ids.ts';
-import { type CallFacts, decide, type PolicyResult, rulePattern, sessionKey } from './policy.ts';
+import { type CallFacts, decide, type PolicyResult, rulePattern, sessionKeysFor } from './policy.ts';
 import { hostLanguage, textOf } from './text.ts';
 
 const TEXT = bilingual(
@@ -36,8 +36,8 @@ export interface ApprovalOutcome {
 export type ApprovalListener = (approval: Approval, facts: CallFacts) => void;
 
 /**
- * Says, before anyone sees a new card, whether a supervisor answers it on the user's behalf (06 §24). Never asked
- * for mass deletion or dropping a database.
+ * Says, before anyone sees a new card, whether a supervisor answers it on the user's behalf (06 §24), with full
+ * authority to allow or deny.
  */
 export type ApprovalTriage = (
     input: Omit<Approval, 'id' | 'createdAt' | 'expiresAt' | 'alwaysScopes'>,
@@ -60,6 +60,7 @@ interface Pending {
     readonly facts: CallFacts;
     readonly follows?: FollowsMode;
     readonly onHandedBack?: (approval: Approval) => void;
+    readonly onDelegated?: (approval: Approval) => void;
     readonly resolve: (outcome: ApprovalOutcome) => void;
     readonly timer: ReturnType<typeof setTimeout>;
 }
@@ -195,9 +196,52 @@ export class ApprovalService {
         return [...this.#pending.values()].filter((pending) => pending.approval.threadId === threadId).length;
     }
 
+    /** Count of pending approvals on `threadId` that currently wait on the human user (no supervisor assigned). */
+    userPendingFor(threadId: string): number {
+        return [...this.#pending.values()].filter(
+            (pending) => pending.approval.threadId === threadId && !pending.approval.reviewer,
+        ).length;
+    }
+
     /**
-     * Registers an approval and resolves when the user answers, it expires, or the turn is cancelled. With `follows`
-     * a change of the thread's mode can settle it too; the cards of team and workflow runs go without.
+     * Hands one pending approval (or every user-waiting approval that supervisor triage accepts) over to the
+     * supervisor to decide with full allow/deny authority.
+     */
+    delegateToSupervisor(approvalId?: string): Approval[] {
+        const targets = approvalId
+            ? [this.#pending.get(approvalId)].filter((item): item is Pending => item !== undefined)
+            : [...this.#pending.values()].filter((item) => !item.approval.reviewer);
+        if (approvalId && targets.length === 0) {
+            throw new RpcError(RpcErrorCode.NotFound, textOf(TEXT).gone);
+        }
+        const delegated: Approval[] = [];
+        for (const pending of targets) {
+            if (!approvalId && this.#triage && this.#triage(pending.approval, pending.facts) !== 'supervisor') {
+                continue;
+            }
+            const { note: _clearedNote, ...rest } = pending.approval;
+            pending.approval = { ...rest, reviewer: 'supervisor' };
+            delegated.push(pending.approval);
+            this.#bus.broadcast('approval.requested', { approval: pending.approval });
+            try {
+                pending.onDelegated?.(pending.approval);
+            } catch {
+                // Keep supervisor delegation active regardless.
+            }
+            for (const listener of this.#listeners) {
+                try {
+                    listener(pending.approval, pending.facts);
+                } catch {
+                    // A listener's failure is handled inside the reviewer.
+                }
+            }
+        }
+        return delegated;
+    }
+
+    /**
+     * Registers an approval and resolves when the user or supervisor answers, it expires, or the turn is cancelled.
+     * With `follows` a change of the thread's mode can settle it too; the cards of team and workflow runs go without.
      */
     request(
         input: Omit<Approval, 'id' | 'createdAt' | 'expiresAt' | 'alwaysScopes'>,
@@ -205,11 +249,12 @@ export class ApprovalService {
         onCreated: (approval: Approval) => void,
         follows?: FollowsMode,
         onHandedBack?: (approval: Approval) => void,
+        onDelegated?: (approval: Approval) => void,
     ): Promise<ApprovalOutcome> {
         const now = Date.now();
         let reviewer: 'supervisor' | undefined;
         try {
-            reviewer = facts.grave ? undefined : this.#triage?.(input, facts);
+            reviewer = this.#triage?.(input, facts);
         } catch {
             reviewer = undefined;
         }
@@ -233,6 +278,7 @@ export class ApprovalService {
                 facts,
                 ...(follows ? { follows } : {}),
                 ...(onHandedBack ? { onHandedBack } : {}),
+                ...(onDelegated ? { onDelegated } : {}),
                 resolve,
                 timer,
             });
@@ -259,12 +305,20 @@ export class ApprovalService {
         if (!pending) {
             throw new RpcError(RpcErrorCode.NotFound, textOf(TEXT).gone);
         }
-        const { approval, facts } = pending;
-        // A high-risk or grave action is approved one call at a time (06 §8, §24): "for this session" counts as once.
-        if (decision === 'allow_session' && !facts.highRisk && !facts.grave) {
-            const keys = this.#sessionAllows.get(approval.threadId) ?? new Set<string>();
-            keys.add(sessionKey(facts));
-            this.#sessionAllows.set(approval.threadId, keys);
+        if (decision === 'delegate_supervisor') {
+            this.delegateToSupervisor(approvalId);
+            return;
+        }
+        const { approval, facts, follows } = pending;
+        if (decision === 'allow_session' && !facts.grave) {
+            const added = sessionKeysFor(facts, follows?.projectRoot);
+            if (added.length > 0) {
+                const keys = this.#sessionAllows.get(approval.threadId) ?? new Set<string>();
+                for (const key of added) {
+                    keys.add(key);
+                }
+                this.#sessionAllows.set(approval.threadId, keys);
+            }
         } else if (decision === 'allow_always') {
             if (approval.alwaysScopes.length === 0) {
                 throw new RpcError(RpcErrorCode.Rejected, textOf(TEXT).noAlways);

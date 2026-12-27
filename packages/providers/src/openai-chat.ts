@@ -30,6 +30,8 @@ function thinkingFields(style: ThinkingStyle | undefined, plan: ThinkingPlan): J
             // On is the default (`adaptive`; `enabled` is a 400 there).
             if (!plan.on) return { thinking: { type: 'disabled' } };
             return style.effort ? effort : {};
+        case 'gemini':
+            return plan.on ? effort : { reasoning_effort: 'none' };
         case 'kimi':
         case 'openai':
         case 'anthropic_adaptive':
@@ -86,11 +88,28 @@ function hasToolCalls(message: AssistantMessage): boolean {
     return message.content.some((part) => part.type === 'tool_call');
 }
 
-function assistantMessage(message: AssistantMessage, echo: boolean, field: string): JsonObject {
+function echoesThoughtSignature(context: WireContext): (message: AssistantMessage) => boolean {
+    const { preset, model, request } = context;
+    return (message) =>
+        preset.vendor === 'google' ||
+        model.family === 'gemini' ||
+        (message.provider === preset.id && message.model === request.model);
+}
+
+function assistantMessage(message: AssistantMessage, echo: boolean, echoSignature: boolean, field: string): JsonObject {
     const text = joinText(message.content, 'text');
     const calls = message.content.flatMap((part) =>
         part.type === 'tool_call'
-            ? [{ id: part.id, type: 'function', function: { name: part.name, arguments: part.arguments } }]
+            ? [
+                  {
+                      id: part.id,
+                      type: 'function',
+                      function: { name: part.name, arguments: part.arguments },
+                      ...(echoSignature && part.thoughtSignature
+                          ? { extra_content: { google: { thought_signature: part.thoughtSignature } } }
+                          : {}),
+                  },
+              ]
             : [],
     );
     const hasReasoning = echo && message.content.some((part) => part.type === 'reasoning');
@@ -113,6 +132,7 @@ export function toChatMessages(context: WireContext): JsonObject[] {
     const { model, quirks, request } = context;
     const images = model.input.includes('image');
     const echo = echoesReasoning(context);
+    const echoSignature = echoesThoughtSignature(context);
     const field = quirks.reasoningField === 'reasoning' ? 'reasoning' : 'reasoning_content';
     const out: JsonObject[] = [];
     const system = request.system.filter((segment) => segment.length > 0).join('\n\n');
@@ -136,7 +156,7 @@ export function toChatMessages(context: WireContext): JsonObject[] {
         if (message.role === 'user') {
             out.push({ role: 'user', content: userContent(message.content, images) });
         } else if (message.role === 'assistant') {
-            out.push(assistantMessage(message, echo(message), field));
+            out.push(assistantMessage(message, echo(message), echoSignature(message), field));
         } else {
             const pictures = message.content.filter((part) => part.type === 'image');
             const texts = message.content.flatMap((part) => (part.type === 'text' ? [part.text] : []));
@@ -209,12 +229,20 @@ export function mapChatUsage(raw: JsonObject): Usage {
     const cacheWriteTokens = asNumber(details.cache_write_tokens) ?? asNumber(raw.cache_write_tokens) ?? 0;
     const prompt =
         asNumber(raw.prompt_tokens) ?? (hit !== undefined || miss !== undefined ? (hit ?? 0) + (miss ?? 0) : 0);
+    const completionTokens = asNumber(raw.completion_tokens) ?? 0;
+    const explicitReasoning = asNumber(completion.reasoning_tokens) ?? asNumber(raw.reasoning_tokens);
+    const total = asNumber(raw.total_tokens);
+    // Google Gemini `/v1beta/openai` puts thinking tokens into `total_tokens` without adding them to `completion_tokens`.
+    const hiddenReasoning =
+        explicitReasoning === undefined && total !== undefined && prompt > 0 && total > prompt + completionTokens
+            ? total - prompt - completionTokens
+            : 0;
     return {
         inputTokens: Math.max(prompt, cachedTokens + cacheWriteTokens),
         cachedTokens,
         cacheWriteTokens,
-        outputTokens: asNumber(raw.completion_tokens) ?? 0,
-        reasoningTokens: asNumber(completion.reasoning_tokens) ?? asNumber(raw.reasoning_tokens) ?? 0,
+        outputTokens: completionTokens + hiddenReasoning,
+        reasoningTokens: explicitReasoning ?? hiddenReasoning,
     };
 }
 
@@ -262,6 +290,18 @@ interface ToolCallState {
     readonly id: string;
     name: string;
     args: string;
+    thoughtSignature?: string;
+}
+
+function extractThoughtSignature(fragment: JsonObject, fn: JsonObject): string | undefined {
+    const extra = isRecord(fragment.extra_content) ? fragment.extra_content : undefined;
+    const google = extra && isRecord(extra.google) ? extra.google : undefined;
+    return (
+        asString(google?.thought_signature) ||
+        asString(fragment.thought_signature) ||
+        asString(fn.thought_signature) ||
+        undefined
+    );
 }
 
 /** Turns `/chat/completions` stream events into model events, ending with `done`. */
@@ -311,6 +351,9 @@ export async function* parseOpenAiChatStream(
             continue;
         }
         const delta = isRecord(choice.delta) ? choice.delta : isRecord(choice.message) ? choice.message : {};
+        const deltaExtra = isRecord(delta.extra_content) ? delta.extra_content : undefined;
+        const googleDelta = deltaExtra && isRecord(deltaExtra.google) ? deltaExtra.google : undefined;
+        const isGoogleThought = googleDelta?.thought === true;
         const thought = reasoningDelta(delta, quirks.reasoningField);
         if (thought) {
             clock.mark();
@@ -320,8 +363,16 @@ export async function* parseOpenAiChatStream(
         const content = asString(delta.content);
         if (content) {
             clock.mark();
-            text += content;
-            yield { type: 'text_delta', text: content };
+            if (isGoogleThought) {
+                const cleaned = content.replace(/^<thought>|<\/thought>$/g, '');
+                if (cleaned) {
+                    reasoning += cleaned;
+                    yield { type: 'reasoning_delta', text: cleaned };
+                }
+            } else {
+                text += content;
+                yield { type: 'text_delta', text: content };
+            }
         }
         for (const fragment of Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(isRecord) : []) {
             const vendorIndex = asNumber(fragment.index);
@@ -355,6 +406,10 @@ export async function* parseOpenAiChatStream(
                 state.args += args;
                 yield { type: 'tool_call_delta', index: state.index, delta: args };
             }
+            const sig = extractThoughtSignature(fragment, fn);
+            if (sig) {
+                state.thoughtSignature = sig;
+            }
         }
         const reason = asString(choice.finish_reason);
         if (reason) {
@@ -382,7 +437,13 @@ export async function* parseOpenAiChatStream(
         parts.push({ type: 'text', text });
     }
     for (const call of calls) {
-        parts.push({ type: 'tool_call', id: call.id, name: call.name, arguments: call.args || '{}' });
+        parts.push({
+            type: 'tool_call',
+            id: call.id,
+            name: call.name,
+            arguments: call.args || '{}',
+            ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+        });
     }
     yield {
         type: 'done',

@@ -45,18 +45,20 @@ async function getJson(
     return payload;
 }
 
-function remoteModel(entry: unknown): RemoteModel | undefined {
+function remoteModel(entry: unknown, stripModelsPrefix = false): RemoteModel | undefined {
     if (typeof entry === 'string') {
         const trimmed = entry.trim();
-        return trimmed ? { id: trimmed } : undefined;
+        if (!trimmed) return undefined;
+        return { id: stripModelsPrefix ? trimmed.replace(/^models\//, '') : trimmed };
     }
     if (!isRecord(entry)) {
         return undefined;
     }
-    const id = asString(entry.id) ?? asString(entry.model);
-    if (!id) {
+    const rawId = asString(entry.id) ?? asString(entry.model);
+    if (!rawId) {
         return undefined;
     }
+    const id = stripModelsPrefix ? rawId.replace(/^models\//, '') : rawId;
     const name = asString(entry.display_name) ?? asString(entry.name);
     // anthropic: max_input_tokens / max_tokens; openrouter and some others: context_length.
     const contextWindow = asNumber(entry.max_input_tokens) ?? asNumber(entry.context_length);
@@ -92,6 +94,8 @@ export async function listModels(connection: ProviderConnection, options: Stream
     const exchange = new Exchange(connection.preset.id, options, LIST_TIMEOUT_MS);
     const url = operationUrl(endpoint, 'models');
     const fallbackUrl = alternateOperationUrl(endpoint, 'models');
+    const stripModelsPrefix =
+        connection.preset.vendor === 'google' || /generativelanguage\.googleapis\.com/i.test(endpoint.baseUrl);
     const models: RemoteModel[] = [];
     try {
         if (endpoint.wire === 'openai_chat') {
@@ -105,7 +109,7 @@ export async function listModels(connection: ProviderConnection, options: Stream
                     throw error;
                 }
             }
-            return extractEntries(payload).flatMap((entry) => remoteModel(entry) ?? []);
+            return extractEntries(payload).flatMap((entry) => remoteModel(entry, stripModelsPrefix) ?? []);
         }
         let activeUrl = url;
         let after: string | undefined;

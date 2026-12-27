@@ -226,6 +226,99 @@ function hostMatches(host: string, pattern: string): boolean {
     return domain !== '' && (host === domain || host.endsWith(`.${domain}`));
 }
 
+const SAFE_DEV_RUNNERS: readonly string[] = [
+    'pytest',
+    'python',
+    'python3',
+    'uv run',
+    'node',
+    'tsx',
+    'vitest',
+    'jest',
+    'tsc',
+    'biome',
+    'cargo test',
+    'cargo check',
+    'cargo build',
+    'go test',
+    'go build',
+];
+
+function stripEnvAndLocalCd(raw: string): string {
+    let text = raw.trim();
+    const cdMatch = /^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&\s*(.+)$/s.exec(text);
+    if (cdMatch) {
+        const target = cdMatch[1] ?? cdMatch[2] ?? cdMatch[3] ?? '';
+        if (target && !target.startsWith('/') && !target.startsWith('~') && !target.split('/').includes('..')) {
+            text = (cdMatch[4] ?? '').trim();
+        }
+    }
+    while (true) {
+        const envMatch = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+(.+)$/s.exec(text);
+        if (!envMatch) break;
+        text = (envMatch[1] ?? '').trim();
+    }
+    return text;
+}
+
+function safeDevRunnerOf(command: string): string | undefined {
+    const cleaned = stripEnvAndLocalCd(command);
+    // Do not generalize across chained shell commands, pipes, or subshells.
+    if (/[;&|`]|(\$\()/.test(cleaned)) {
+        return undefined;
+    }
+    for (const runner of SAFE_DEV_RUNNERS) {
+        if (cleaned === runner || cleaned.startsWith(`${runner} `)) {
+            return runner;
+        }
+    }
+    return undefined;
+}
+
+function pathSegments(p: string): string[] {
+    return path.resolve(p).split(path.sep).filter(Boolean);
+}
+
+function isWithinDir(target: string, dir: string): boolean {
+    const resolvedTarget = path.resolve(target);
+    const resolvedDir = path.resolve(dir);
+    return resolvedTarget === resolvedDir || resolvedTarget.startsWith(`${resolvedDir}${path.sep}`);
+}
+
+function outsideDirectoryScopes(targetPath: string, projectRoot: string | undefined, readOnly: boolean): string[] {
+    const resolved = path.resolve(targetPath);
+    const segments = pathSegments(resolved);
+    // System-shallow paths like `/etc/hosts` only match their exact file path, never `/etc/*`.
+    if (segments.length < 3) {
+        return [];
+    }
+    const base = path.basename(resolved);
+    const looksLikeFile = !base.startsWith('.') && base.includes('.');
+    const dir = looksLikeFile ? path.dirname(resolved) : resolved;
+    if (pathSegments(dir).length < 3) {
+        return [];
+    }
+    const dirs = new Set<string>([dir]);
+    if (readOnly) {
+        // Dot-directories under user home (`~/.agents/...`, `~/.xora/...`) share the dot-directory root.
+        if ((segments[0] === 'Users' || segments[0] === 'home') && segments[2]?.startsWith('.')) {
+            dirs.add(path.sep + segments.slice(0, 3).join(path.sep));
+        }
+        // Sibling project under a shared workspace parent (depth >= 3, e.g. `/Users/me/code/other-repo/...`).
+        if (projectRoot) {
+            const rootSegs = pathSegments(projectRoot);
+            let common = 0;
+            while (common < rootSegs.length && common < segments.length && rootSegs[common] === segments[common]) {
+                common++;
+            }
+            if (common >= 3 && segments.length > common) {
+                dirs.add(path.sep + segments.slice(0, common + 1).join(path.sep));
+            }
+        }
+    }
+    return [...dirs];
+}
+
 /** The pattern an "always allow" rule records for this call: a command prefix, a fetch's host name, or `*`. */
 export function rulePattern(facts: CallFacts): string {
     if (facts.command) {
@@ -242,10 +335,105 @@ export function sessionKey(facts: CallFacts): string {
     return `${facts.toolName}:${rulePattern(facts)}`;
 }
 
-/** Whether "allow for this session" covers the call: the same key, or for a fetch a domain above its host. */
+/**
+ * All session-allowance keys recorded when the user or supervisor grants `allow_session`:
+ * - Standard `toolName:pattern` key (plus env/local-cd stripped command prefix & safe in-workspace dev runner)
+ * - Scoped external directory/file keys for `outside_workspace` (`ro` vs `rw`)
+ * - Exact file keys for approved `sensitive` files (`ro` vs `rw`)
+ */
+export function sessionKeysFor(facts: CallFacts, projectRoot?: string): string[] {
+    if (facts.grave) {
+        return [];
+    }
+    const modeGroup = facts.readOnly ? 'ro' : 'rw';
+    if (facts.sensitive.length > 0) {
+        return facts.sensitive.map((file) => `sensitive:${modeGroup}:${path.resolve(file)}`);
+    }
+    if (facts.outside.length > 0) {
+        const keys = new Set<string>();
+        for (const target of facts.outside) {
+            const resolved = path.resolve(target);
+            keys.add(`outside-file:${modeGroup}:${resolved}`);
+            for (const dir of outsideDirectoryScopes(resolved, projectRoot, facts.readOnly)) {
+                keys.add(`outside-dir:${modeGroup}:${dir}`);
+            }
+        }
+        return [...keys];
+    }
+    if (facts.highRisk) {
+        return [`highrisk:${facts.highRisk.action}:${sessionKey(facts)}`];
+    }
+    const keys = new Set<string>([sessionKey(facts)]);
+    if (facts.command) {
+        const stripped = stripEnvAndLocalCd(facts.command);
+        const words = stripped.split(/\s+/).slice(0, 2).join(' ');
+        if (words) {
+            keys.add(`${facts.toolName}:${words}`);
+        }
+        const runner = safeDevRunnerOf(facts.command);
+        if (runner) {
+            keys.add(`${facts.toolName}:runner:${runner}`);
+        }
+    }
+    return [...keys];
+}
+
+function guardedSessionAllowed(facts: CallFacts, allows: ReadonlySet<string>): boolean {
+    if (allows.size === 0 || facts.grave) {
+        return false;
+    }
+    const checkMode = (modeGroup: 'ro' | 'rw') => {
+        if (facts.sensitive.length > 0) {
+            const allSensitiveCovered = facts.sensitive.every(
+                (file) =>
+                    allows.has(`sensitive:${modeGroup}:${path.resolve(file)}`) ||
+                    (modeGroup === 'ro' && allows.has(`sensitive:rw:${path.resolve(file)}`)),
+            );
+            if (!allSensitiveCovered) return false;
+        }
+        if (facts.outside.length > 0) {
+            const dirPrefixes: string[] = [];
+            for (const key of allows) {
+                if (key.startsWith(`outside-dir:${modeGroup}:`)) {
+                    dirPrefixes.push(key.slice(`outside-dir:${modeGroup}:`.length));
+                } else if (modeGroup === 'ro' && key.startsWith('outside-dir:rw:')) {
+                    dirPrefixes.push(key.slice('outside-dir:rw:'.length));
+                }
+            }
+            const allOutsideCovered = facts.outside.every((target) => {
+                const resolved = path.resolve(target);
+                if (
+                    allows.has(`outside-file:${modeGroup}:${resolved}`) ||
+                    (modeGroup === 'ro' && allows.has(`outside-file:rw:${resolved}`))
+                ) {
+                    return true;
+                }
+                return dirPrefixes.some((dir) => isWithinDir(resolved, dir));
+            });
+            if (!allOutsideCovered) return false;
+        }
+        return true;
+    };
+    return checkMode(facts.readOnly ? 'ro' : 'rw');
+}
+
+/** Whether "allow for this session" covers the call: the same key, normalized command runner, or fetch domain. */
 function sessionAllowed(facts: CallFacts, allows: ReadonlySet<string>): boolean {
     if (allows.has(sessionKey(facts))) {
         return true;
+    }
+    if (facts.command !== undefined) {
+        const stripped = stripEnvAndLocalCd(facts.command);
+        const words = stripped.split(/\s+/).slice(0, 2).join(' ');
+        if (words && allows.has(`${facts.toolName}:${words}`)) {
+            return true;
+        }
+        const runner = safeDevRunnerOf(facts.command);
+        if (runner && facts.outside.length === 0 && facts.sensitive.length === 0 && !facts.highRisk && !facts.grave) {
+            if (allows.has(`${facts.toolName}:runner:${runner}`)) {
+                return true;
+            }
+        }
     }
     if (facts.url === undefined) {
         return false;
@@ -350,6 +538,9 @@ export function decide(facts: CallFacts, context: PolicyContext): PolicyResult {
     if (guarded) {
         if (context.mode === 'plan' && base.decision === 'deny') {
             return { decision: 'deny', risks, reason: base.reason };
+        }
+        if (!facts.highRisk && guardedSessionAllowed(facts, context.sessionAllows)) {
+            return { decision: 'allow', risks, reason: text.sessionAllow };
         }
         return {
             decision: 'ask',

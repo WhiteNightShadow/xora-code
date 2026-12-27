@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { host } from '../host.ts';
 import { attempt, openSettings, toast, useApp, useStrings } from '../store.ts';
 import { format } from '../strings.ts';
-import { effortsOf } from '../thinking.ts';
+import { effectiveEffort, effortsOf } from '../thinking.ts';
 import type { TurnView } from '../timeline.ts';
 import { Icon, type IconName } from './Icon.tsx';
 import { formatMoney, formatTokens } from './primitives.tsx';
@@ -297,12 +297,20 @@ export function ModelChooser({
 }
 
 export function ModelPicker({ thread }: { thread: ThreadMeta }) {
+    const models = useApp((state) => state.models);
     return (
         <ModelChooser
             value={thread.model ?? undefined}
             onChange={(model) => {
                 if (model.connectionId !== thread.model?.connectionId || model.model !== thread.model?.model) {
-                    void updateThread(thread, { model });
+                    const nextModel = models.find(
+                        (option) => option.connectionId === model.connectionId && option.model.id === model.model,
+                    );
+                    const nextEffort = effectiveEffort(nextModel?.model.reasoning, thread.effort);
+                    void updateThread(thread, {
+                        model,
+                        ...(nextEffort && nextEffort !== thread.effort ? { effort: nextEffort } : {}),
+                    });
                 }
             }}
         />
@@ -328,7 +336,7 @@ export function EffortChooser({
     );
     const efforts = effortsOf(current?.model.reasoning);
     if (efforts.length < 2) return null;
-    const shown = value && efforts.includes(value) ? value : undefined;
+    const shown = effectiveEffort(current?.model.reasoning, value);
     return (
         <Popover
             label={s.composer.effortTitle}

@@ -44,7 +44,7 @@ import { MemoryExtractor } from './memory/extractor.ts';
 import { MemoryService } from './memory/service.ts';
 import { offPeakStartFor } from './off-peak.ts';
 import { type HostPaths, hostPaths } from './paths.ts';
-import { ProjectService } from './projects.ts';
+import { DEFAULT_WORKSPACE_ID, ProjectService } from './projects.ts';
 import { PromptService } from './prompts.ts';
 import { ReviewService } from './review.ts';
 import { ApprovalReviewer } from './reviewer.ts';
@@ -718,9 +718,41 @@ export class HostCore {
             return picked ? projects.add(picked) : null;
         });
         peer.handle('project.update', ({ projectId, ...patch }) => projects.update(projectId, patch));
-        peer.handle('project.remove', ({ projectId }) => {
-            if (threads.list({ projectId, includeArchived: true }).some((thread) => turns.isRunning(thread.id))) {
+        peer.handle('project.remove', async ({ projectId }) => {
+            const project = await projects.get(projectId);
+            if (project.id === DEFAULT_WORKSPACE_ID) {
+                throw new RpcError(RpcErrorCode.Rejected, `project not found: ${projectId}`);
+            }
+            const projectThreads = threads.list({ projectId, includeArchived: true });
+            const teamRuns = await this.team.list(projectId);
+            const workflowRuns = await this.workflows.runs(projectId);
+            const teamBusy = teamRuns.some((run) => !['done', 'failed', 'cancelled'].includes(run.status));
+            const workflowBusy = workflowRuns.some((run) => !['completed', 'failed', 'cancelled'].includes(run.status));
+            if (projectThreads.some((thread) => turns.isRunning(thread.id)) || teamBusy || workflowBusy) {
                 throw new RpcError(RpcErrorCode.Rejected, textOf(TEXT).projectBusy);
+            }
+            for (const run of workflowRuns) {
+                if (!run.parentRunId) {
+                    await this.workflows.deleteRun(run.id).catch(() => undefined);
+                }
+            }
+            for (const run of teamRuns) {
+                await this.team.delete(run.id).catch(() => undefined);
+            }
+            const fallback =
+                (await projects.list()).find((item) => item.id !== projectId && !item.missing)?.id ??
+                DEFAULT_WORKSPACE_ID;
+            for (const thread of threads.list({ projectId, includeArchived: true })) {
+                if (thread.role === 'chief') {
+                    threads.update(thread.id, { projectId: fallback, location: { kind: 'local' } }, { touch: false });
+                    continue;
+                }
+                if (thread.location.kind === 'worktree' && !project.missing) {
+                    await this.worktrees.remove(project, thread.id, thread.location.path, true).catch(() => undefined);
+                }
+                approvals.clearSession(thread.id);
+                void turns.endSession(thread, 'delete').catch(() => undefined);
+                threads.delete(thread.id);
             }
             projects.remove(projectId);
             return ok;
@@ -1130,6 +1162,12 @@ export class HostCore {
 
         peer.handle('approval.list', () => approvals.list());
         peer.handle('approval.respond', ({ approvalId, decision, scope, message }) => {
+            if (decision === 'delegate_supervisor') {
+                this.#remember({ approvals: { reviewer: 'supervisor' } });
+                approvals.delegateToSupervisor(approvalId);
+                approvals.delegateToSupervisor();
+                return ok;
+            }
             approvals.respond(approvalId, decision, scope, message);
             return ok;
         });
@@ -1352,6 +1390,9 @@ export class HostCore {
         this.bus.broadcast('settings.changed', { settings: next });
         if (patch.language !== undefined) {
             this.#tellShellLanguage();
+        }
+        if (patch.approvals?.reviewer === 'supervisor') {
+            this.approvals.delegateToSupervisor();
         }
         return next;
     }

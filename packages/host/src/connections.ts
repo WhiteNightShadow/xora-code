@@ -170,6 +170,7 @@ export class ConnectionService {
                     return {
                         ...model,
                         contextWindow,
+                        reasoning: model.reasoning.mode === 'none' ? inferred.reasoning : model.reasoning,
                         ...(inferred.quirks ? { quirks: inferred.quirks } : {}),
                     };
                 }

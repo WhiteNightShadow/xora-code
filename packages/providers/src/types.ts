@@ -58,6 +58,8 @@ export type ThinkingStyle =
     | { readonly kind: 'glm'; readonly preserve: boolean }
     /** openai-style: `reasoning_effort` only. */
     | { readonly kind: 'openai' }
+    /** gemini openai-compat: `reasoning_effort` (`low`..`xhigh`), and `reasoning_effort: 'none'` when toggled off. */
+    | { readonly kind: 'gemini' }
     /**
      * minimax: thinking is on (adaptive) unless `thinking: {type: 'disabled'}` turns it off (M3); `effort`: the model
      * takes `reasoning_effort` (M3.1-Flash).
@@ -162,8 +164,17 @@ export type AssistantPart =
      * must be sent back unchanged; reasoning is only ever replayed to the provider and model that produced it.
      */
     | { readonly type: 'reasoning'; readonly text: string; readonly signature?: string; readonly redacted?: string }
-    /** `arguments` is the raw JSON text the model produced. */
-    | { readonly type: 'tool_call'; readonly id: string; readonly name: string; readonly arguments: string };
+    /**
+     * `arguments` is the raw JSON text the model produced. `thoughtSignature` is an opaque vendor reasoning token
+     * bound to this call (e.g. Gemini 3/4 `extra_content.google.thought_signature`) that must be echoed back.
+     */
+    | {
+          readonly type: 'tool_call';
+          readonly id: string;
+          readonly name: string;
+          readonly arguments: string;
+          readonly thoughtSignature?: string;
+      };
 
 export interface UserMessage {
     readonly role: 'user';

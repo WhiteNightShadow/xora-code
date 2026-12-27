@@ -335,14 +335,63 @@ describe('MiniMax custom endpoints & relay compatibility', () => {
     });
 
     it('infers MiniMax quirks (omit temperature/top_p, reasoning_split) for custom MiniMax model IDs', () => {
+        const m4 = inferModelInfo('MiniMax-M4');
+        expect(m4.family).toBe('minimax');
+        expect(m4.contextWindow).toBe(1_000_000);
+        expect(m4.input).toEqual(['text', 'image']);
+        expect(m4.reasoning).toEqual({
+            mode: 'always',
+            efforts: ['low', 'medium', 'high', 'max'],
+            defaultEffort: 'max',
+        });
+
         const m27 = inferModelInfo('MiniMax-M2.7');
         expect(m27.family).toBe('minimax');
+        expect(m27.reasoning.mode).toBe('always');
         expect(m27.quirks?.omitParams).toEqual(['temperature', 'top_p']);
         expect(m27.quirks?.extraBody).toEqual({ reasoning_split: true });
 
         const m3 = inferModelInfo('MiniMax-M3');
         expect(m3.contextWindow).toBe(1_000_000);
+        expect(m3.reasoning.mode).toBe('toggle');
         expect(m3.quirks?.omitParams).toEqual(['temperature', 'top_p']);
+    });
+
+    it('recovers when a model rejects thinking.type="disabled" with adaptive-thinking 2013', async () => {
+        const staleM4: ProviderConnection = {
+            preset: preset('minimax-cn'),
+            apiKey: 'mm-key',
+            baseUrl: `${server().url}/v1`,
+            extraModels: [
+                {
+                    id: 'MiniMax-Custom-Alias',
+                    name: 'MiniMax Custom Alias',
+                    family: 'minimax',
+                    contextWindow: 204_800,
+                    maxOutput: 65_536,
+                    input: ['text'],
+                    reasoning: { mode: 'toggle', efforts: ['high'], defaultEffort: 'high' },
+                    tools: true,
+                },
+            ],
+        };
+        server().enqueue(
+            errorTurn(400, {
+                error: {
+                    message:
+                        'invalid params, model "MiniMax-Custom-Alias" requires adaptive thinking; thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)',
+                },
+            }),
+            openaiText('pong'),
+            openaiText('pong2'),
+        );
+        const first = await completeModel(staleM4, request('MiniMax-Custom-Alias', { effort: 'off' }));
+        expect(first.message.content).toEqual([{ type: 'text', text: 'pong' }]);
+        expect(server().requests[0]?.body).toHaveProperty('thinking', { type: 'disabled' });
+        expect(server().requests[1]?.body).not.toHaveProperty('thinking');
+        // Remembered on subsequent calls without extra round-trip.
+        await completeModel(staleM4, request('MiniMax-Custom-Alias', { effort: 'off' }));
+        expect(server().requests[2]?.body).not.toHaveProperty('thinking');
     });
 
     it('falls back to /v1/chat/completions on 404 and retries without stream_options on 400', async () => {

@@ -29,3 +29,33 @@ export function startingEffort(
     }
     return efforts[0];
 }
+
+/**
+ * Resolves a stored thread effort onto what the active model actually offers, so switching models in an existing
+ * conversation never leaves the effort picker blank (`—`) or stuck on an unsupported level.
+ */
+export function effectiveEffort(
+    reasoning: ModelSummary['reasoning'] | undefined,
+    value: Effort | undefined,
+): Effort | undefined {
+    const efforts = effortsOf(reasoning);
+    if (efforts.length === 0) return undefined;
+    if (value && efforts.includes(value)) return value;
+    if (value === 'off') return efforts[0];
+    if (value) {
+        const ranked: Effort[] = ['low', 'medium', 'high', 'max'];
+        const target = ranked.indexOf(value);
+        const supported = efforts.filter((item): item is Effort => item !== 'off');
+        let best: Effort | undefined;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const candidate of supported) {
+            const dist = Math.abs(ranked.indexOf(candidate) - target);
+            if (dist < bestDist || (dist === bestDist && best && ranked.indexOf(candidate) > ranked.indexOf(best))) {
+                best = candidate;
+                bestDist = dist;
+            }
+        }
+        if (best) return best;
+    }
+    return startingEffort(reasoning, undefined, '');
+}

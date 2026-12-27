@@ -242,11 +242,14 @@ function TodoStep({ item }: { item: ItemOf<'tool_call'> }) {
 }
 
 /** A pending approval's details and answers; the thread's approval card and the team view both show it. */
-export function PendingApproval({ approval }: { approval: Approval }) {
+export function PendingApproval({ approval, onDelegated }: { approval: Approval; onDelegated?: () => void }) {
     const s = useStrings();
     const [reason, setReason] = useState('');
     const [askReason, setAskReason] = useState(false);
-    const respond = (decision: ApprovalDecision, scope?: 'project' | 'global') =>
+    const respond = (decision: ApprovalDecision, scope?: 'project' | 'global') => {
+        if (decision === 'delegate_supervisor') {
+            onDelegated?.();
+        }
         void attempt(() =>
             host.call('approval.respond', {
                 approvalId: approval.id,
@@ -255,6 +258,7 @@ export function PendingApproval({ approval }: { approval: Approval }) {
                 ...(decision === 'deny' && reason.trim() ? { message: reason.trim() } : {}),
             }),
         );
+    };
     return (
         <>
             <div className="approval__title">{approval.title}</div>
@@ -286,6 +290,9 @@ export function PendingApproval({ approval }: { approval: Approval }) {
                 </button>
                 <button type="button" className="button" onClick={() => respond('allow_session')}>
                     {s.approval.allowSession}
+                </button>
+                <button type="button" className="button" onClick={() => respond('delegate_supervisor')}>
+                    {s.approval.delegateSupervisor}
                 </button>
                 {approval.alwaysScopes.includes('project') && (
                     <button type="button" className="button" onClick={() => respond('allow_always', 'project')}>
@@ -340,9 +347,15 @@ function ApprovalView({ item }: { item: ItemOf<'approval'> }) {
                     </Badge>
                 )}
             </div>
-            {pending && approval.grave && <div className="approval__grave">{s.approval.graveHint}</div>}
-            {pending && approval.note && <div className="approval__message">{approval.note}</div>}
-            {pending && (!reviewing || takeOver) && <PendingApproval approval={approval} />}
+            {pending && (!reviewing || takeOver) && approval.grave && (
+                <div className="approval__grave">{s.approval.graveHint}</div>
+            )}
+            {pending && (!reviewing || takeOver) && approval.note && (
+                <div className="approval__message">{approval.note}</div>
+            )}
+            {pending && (!reviewing || takeOver) && (
+                <PendingApproval approval={approval} onDelegated={() => setTakeOver(false)} />
+            )}
             {!pending && item.message && <div className="approval__message">{item.message}</div>}
         </section>
     );

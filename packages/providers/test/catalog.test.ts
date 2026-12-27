@@ -111,11 +111,55 @@ describe('presets', () => {
             ['claude-haiku-5-5', 1_000_000, 128_000, 'claude-haiku-5-5@2026-10'],
             ['claude-fable-5-1', 1_000_000, 128_000, 'claude-fable-5-1@2026-10'],
         ]);
+
+        const gemini = preset('gemini');
+        expect(gemini).toMatchObject({
+            auth: 'bearer',
+            endpoints: { openai_chat: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+            verified: '2026-12-04',
+        });
+        expect(gemini.models.map((model) => model.id)).toEqual([
+            'gemini-3.5-flash-lite',
+            'gemini-3.5-flash',
+            'gemini-3-flash-preview',
+            'gemini-4-hydrogen',
+            'gemini-4-carbon',
+            'gemini-4-neon',
+        ]);
+        const hydrogen = findModel({ preset: gemini }, 'gemini-4-hydrogen');
+        expect(planThinking(hydrogen, resolveQuirks(gemini, hydrogen), 'off')).toEqual({ on: false });
+        const neon = findModel({ preset: gemini }, 'gemini-4-neon');
+        expect(planThinking(neon, resolveQuirks(gemini, neon), 'max')).toEqual({
+            on: true,
+            effort: 'max',
+            vendorEffort: 'xhigh',
+        });
+        expect(findModel({ preset: preset('custom-openai') }, 'google/gemini-4-argon')).toMatchObject({
+            family: 'gemini',
+            contextWindow: 1_048_576,
+            maxOutput: 65_536,
+            input: ['text', 'image'],
+            reasoning: { mode: 'always', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        });
+        expect(findModel({ preset: preset('minimax-cn') }, 'MiniMax-M4')).toMatchObject({
+            family: 'minimax',
+            contextWindow: 1_000_000,
+            maxOutput: 262_144,
+            input: ['text', 'image'],
+            reasoning: { mode: 'always', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'max' },
+        });
+        expect(findModel({ preset: preset('custom-openai') }, 'minimax/MiniMax-M5-preview')).toMatchObject({
+            family: 'minimax',
+            contextWindow: 1_000_000,
+            maxOutput: 262_144,
+            input: ['text', 'image'],
+            reasoning: { mode: 'always', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'max' },
+        });
     });
 
     it('leave unverified facts unmarked', () => {
         expect(findModel({ preset: preset('deepseek') }, 'deepseek-v4-pro').verified).toBeUndefined();
-        for (const id of ['openai', 'gemini', 'xai', 'openrouter', 'mistral', 'qwen-cn', 'doubao', 'ollama', 'vllm']) {
+        for (const id of ['openai', 'xai', 'openrouter', 'mistral', 'qwen-cn', 'doubao', 'ollama', 'vllm']) {
             expect([id, preset(id).verified, preset(id).models]).toEqual([id, undefined, []]);
         }
         expect(getPreset('nope')).toBeUndefined();
@@ -176,6 +220,15 @@ describe('catalog lookups', () => {
         expect(endpointFor({ preset: deepseek, baseUrl: 'https://relay.example/v1//' }).baseUrl).toBe(
             'https://relay.example/v1',
         );
+        expect(
+            endpointFor({ preset: preset('gemini'), baseUrl: 'https://generativelanguage.googleapis.com' }).baseUrl,
+        ).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
+        expect(
+            endpointFor({
+                preset: preset('custom-openai'),
+                baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            }).baseUrl,
+        ).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
         const url = (wire: 'openai_chat' | 'anthropic_messages', baseUrl: string, operation: 'generate' | 'models') =>
             operationUrl({ wire, baseUrl }, operation);
         expect(url('openai_chat', 'https://api.deepseek.com', 'generate')).toBe(

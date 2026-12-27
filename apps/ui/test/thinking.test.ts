@@ -1,6 +1,6 @@
 import type { ModelSummary } from '@xora/protocol';
 import { describe, expect, it } from 'vitest';
-import { effortsOf, startingEffort } from '../src/thinking.ts';
+import { effectiveEffort, effortsOf, startingEffort } from '../src/thinking.ts';
 
 type Reasoning = ModelSummary['reasoning'];
 const toggle: Reasoning = { mode: 'toggle', efforts: ['low', 'high', 'max'], defaultEffort: 'high' };
@@ -24,5 +24,13 @@ describe('the thinking level of a new conversation', () => {
         expect(startingEffort(always, 'max', 'off')).toBe('medium');
         expect(startingEffort(none, 'high', 'high')).toBeUndefined();
         expect(startingEffort(undefined, 'high', '')).toBeUndefined();
+    });
+
+    it('clamps an existing conversation effort onto what a newly chosen model offers', () => {
+        expect(effectiveEffort(always, 'max')).toBe('high');
+        expect(effectiveEffort(always, 'off')).toBe('low');
+        expect(effectiveEffort(toggle, 'medium')).toBe('high');
+        expect(effectiveEffort(toggle, 'off')).toBe('off');
+        expect(effectiveEffort(none, 'max')).toBeUndefined();
     });
 });

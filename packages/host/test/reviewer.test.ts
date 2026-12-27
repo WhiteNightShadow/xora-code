@@ -164,26 +164,63 @@ describe('the supervisor reviews approvals', () => {
         expect(JSON.stringify(after?.messages.at(-1))).toContain('任务没要求建文件');
     }, 60_000);
 
-    it('leaves dropping a database to the user, in full access too', async () => {
-        // Harmless if it ran: psql only prints its version. The test denies it.
-        agentRuns("echo 'DROP TABLE orders' | psql --version", () => '{"decision":"allow","reason":"x"}');
-        const { ui, project } = await setUp();
-        ui.onNotification('approval.requested', ({ approval }) => {
-            void ui.request('approval.respond', { approvalId: approval.id, decision: 'deny' }).catch(() => undefined);
-        });
+    it('gives the supervisor full authority to allow or deny even grave database actions without interrupting the user', async () => {
+        // Harmless if it ran: psql only prints its version. The supervisor denies it because the task only asked to read.
+        agentRuns("echo 'DROP TABLE orders' | psql --version", () => '{"decision":"deny","reason":"任务未要求删表"}');
+        const { ui, project, seen } = await setUp();
+        const statuses: string[] = [];
+        ui.onNotification('thread.meta', ({ thread }) => statuses.push(thread.status));
         const thread = await ui.request('thread.create', { projectId: project.id, mode: 'full' });
-        await ui.request('turn.start', { threadId: thread.id, text: '清掉订单表' });
+        await ui.request('turn.start', { threadId: thread.id, text: '查看订单表结构' });
         await settled(ui, thread.id);
+        expect(seen.map((approval) => approval.reviewer)).toEqual(['supervisor']);
+        expect(statuses).not.toContain('awaiting_approval');
         const item = await approvalItem(ui, thread.id);
-        expect(item).toMatchObject({ status: 'denied', decidedBy: 'user' });
-        expect(item?.title).toContain('psql');
-        // No review was asked for.
-        expect(
-            server.requests.some((entry) => {
-                const body = entry.body as ChatBody | undefined;
-                return Boolean(body?.messages) && isReview(body as ChatBody);
-            }),
-        ).toBe(false);
+        expect(item).toMatchObject({ status: 'denied', decidedBy: 'supervisor', message: '任务未要求删表' });
+    }, 60_000);
+
+    it('falls back to another connected model when one vendor fails with insufficient balance, and supports delegate_supervisor', async () => {
+        const brokenServer = await startMockModelServer({ models: [{ id: 'MiniMax-M3.1-Flash' }] });
+        try {
+            brokenServer.respondWith(() => ({
+                status: 429,
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ error: { code: '1008', message: 'insufficient balance (1008)' } }),
+            }));
+            agentRuns('touch delegated.txt', () => '{"decision":"allow","reason":"由备用模型主管批准"}');
+            const harness = await host.start(mkdtempSync(path.join(tmpdir(), 'xora-review-fallback-')), {
+                reviewer: 'user',
+            });
+            await connectMock(harness.ui, server);
+            await harness.ui.request('provider.save', {
+                presetId: 'minimax-cn',
+                name: 'Broken MiniMax',
+                apiKey: 'mm-empty',
+                baseUrl: `${brokenServer.url}/v1`,
+            });
+            const repo = gitRepo({ 'hello.txt': 'hello\n' });
+            const project = await harness.ui.request('project.add', { path: repo });
+            // User starts with `reviewer: 'user'`, then clicks "交给主管全权决定" (`delegate_supervisor`) on the pending card.
+            harness.ui.onNotification('approval.requested', ({ approval }) => {
+                if (!approval.reviewer) {
+                    void harness.ui
+                        .request('approval.respond', { approvalId: approval.id, decision: 'delegate_supervisor' })
+                        .catch(() => undefined);
+                }
+            });
+            const thread = await harness.ui.request('thread.create', { projectId: project.id, mode: 'ask' });
+            await harness.ui.request('turn.start', { threadId: thread.id, text: '建一个delegated.txt' });
+            await settled(harness.ui, thread.id);
+            expect(existsSync(path.join(repo, 'delegated.txt'))).toBe(true);
+            expect((await harness.ui.request('settings.get', {})).approvals.reviewer).toBe('supervisor');
+            expect(await approvalItem(harness.ui, thread.id)).toMatchObject({
+                status: 'allowed',
+                decidedBy: 'supervisor',
+                message: '由备用模型主管批准',
+            });
+        } finally {
+            await brokenServer.close();
+        }
     }, 60_000);
 
     it('hands a card it cannot decide back to the user, with why', async () => {

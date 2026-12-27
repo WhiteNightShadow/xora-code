@@ -281,8 +281,10 @@ function listen(): void {
         set((state) => {
             const threads = { ...state.threads };
             delete threads[threadId];
+            const split = state.split.filter((id) => id !== threadId);
             return {
                 threads,
+                ...(split.length !== state.split.length ? { split } : {}),
                 ...(state.selectedThreadId === threadId ? { selectedThreadId: undefined, rightPanel: undefined } : {}),
             };
         }),
@@ -366,10 +368,21 @@ function listen(): void {
         }),
     );
     host.on('project.removed', ({ projectId }) =>
-        set((state) => ({
-            projects: state.projects.filter((project) => project.id !== projectId),
-            selectedProjectId: state.selectedProjectId === projectId ? undefined : state.selectedProjectId,
-        })),
+        set((state) => {
+            const projects = state.projects.filter((project) => project.id !== projectId);
+            const selectedThread = state.selectedThreadId ? state.threads[state.selectedThreadId] : undefined;
+            const dropThread = Boolean(
+                selectedThread && selectedThread.projectId === projectId && !isStandaloneChat(selectedThread),
+            );
+            return {
+                projects,
+                selectedProjectId: state.selectedProjectId === projectId ? projects[0]?.id : state.selectedProjectId,
+                ...(state.newThreadFor === projectId ? { newThreadFor: undefined } : {}),
+                ...(state.teamsFor === projectId ? { teamsFor: undefined } : {}),
+                ...(state.teamStartFor === projectId ? { teamStartFor: undefined } : {}),
+                ...(dropThread ? { selectedThreadId: undefined, rightPanel: undefined } : {}),
+            };
+        }),
     );
     host.on('approval.requested', ({ approval }) =>
         set((state) => ({ approvals: [...state.approvals.filter((item) => item.id !== approval.id), approval] })),
@@ -595,10 +608,22 @@ export async function createThread(projectId: string): Promise<void> {
     }
 }
 
+export function hasConnectedModel(connections: readonly Connection[]): boolean {
+    return connections.some(
+        (connection) =>
+            connection.hasKey || connection.presetId.startsWith('local') || connection.presetId === 'ollama',
+    );
+}
+
 export async function openProject(): Promise<void> {
     const project = await attempt(() => host.call('project.pick', {}));
     if (project) {
-        set({ selectedProjectId: project.id });
+        if (hasConnectedModel(get().connections)) {
+            openNewThread(project.id);
+        } else {
+            set({ selectedProjectId: project.id });
+        }
+        void loadMembers(project.id);
     }
 }
 

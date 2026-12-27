@@ -20,6 +20,10 @@ const zh = {
         noThreads: '还没有对话',
         archived: '已归档',
         removeProject: '从列表移除',
+        revealProject: '打开所在文件夹',
+        deleteProject: '删除项目',
+        confirmRemoveProject:
+            '删除项目“{project}”？列表中的该项目及其对话记录会一并移除，本地磁盘上的项目文件不受影响。',
         pin: '置顶',
         unpin: '取消置顶',
         archive: '归档',
@@ -222,6 +226,7 @@ const zh = {
         allowAlways: '总是允许',
         alwaysProject: '总是允许（本项目）',
         alwaysGlobal: '总是允许（全局）',
+        delegateSupervisor: '交给主管全权决定',
         deny: '拒绝',
         denyWithReason: '拒绝并说明',
         reasonPlaceholder: '告诉agent为什么拒绝（可选）',
@@ -233,7 +238,7 @@ const zh = {
         takeOver: '我来决定',
         bySupervisor: { allowed: '主管已批准', denied: '主管已拒绝' },
         grave: { mass_delete: '大批量删除', drop_database: '删库' },
-        graveHint: '这类操作要你本人确认，主管不替你批。',
+        graveHint: '高危破坏性操作：也可点击下方交给主管结合当前任务全权决定允许或拒绝。',
         risks: {
             write: '修改文件',
             delete: '删除',
@@ -331,7 +336,7 @@ const zh = {
         presetLabels: {
             'custom-openai': '自定义 · OpenAI 兼容（/v1/chat/completions · 三方中转/通用）',
             'custom-anthropic': '自定义 · Anthropic 兼容（/v1/messages · Claude / MiniMax 兼容）',
-            gemini: '自定义 · Google Gemini 兼容',
+            gemini: 'Google Gemini（官方直连 / Gemini 4 兼容）',
             ollama: '本地模型 · Ollama',
             deepseek: 'DeepSeek（官方直连）',
             'minimax-cn': 'MiniMax（国内直连）',
@@ -380,8 +385,9 @@ const zh = {
         reviewer: '审批由谁来批',
         reviewers: { supervisor: '主管替我审（推荐）', user: '都由我自己批' },
         reviewerHints: {
-            supervisor: '你只看结果：要确认的操作由主管按任务判断批不批；大批量删除和删库仍然要你本人确认',
-            user: '每个要确认的操作都弹给你',
+            supervisor:
+                '你只看结果：所有需确认的操作（含跨目录、高风险、批量删除与数据库操作）均由主管结合任务全权决定允许或拒绝',
+            user: '每个要确认的操作都弹给你（也可在审批卡上一键交给主管全权决定）',
         },
         defaultEffort: '默认思考强度',
         softWindow: '上下文上限（token）',
@@ -1353,6 +1359,10 @@ const en: Widen<Strings> = {
         noThreads: 'No conversations yet',
         archived: 'Archived',
         removeProject: 'Remove from list',
+        revealProject: 'Reveal in file manager',
+        deleteProject: 'Delete project',
+        confirmRemoveProject:
+            'Delete project "{project}"? Its conversations in Xora Code will be removed; files on disk are not touched.',
         pin: 'Pin',
         unpin: 'Unpin',
         archive: 'Archive',
@@ -1546,6 +1556,7 @@ const en: Widen<Strings> = {
         allowAlways: 'Always allow',
         alwaysProject: 'Always allow (this project)',
         alwaysGlobal: 'Always allow (everywhere)',
+        delegateSupervisor: 'Let supervisor decide all',
         deny: 'Deny',
         denyWithReason: 'Deny with reason',
         reasonPlaceholder: 'Tell the agent why (optional)',
@@ -1557,7 +1568,7 @@ const en: Widen<Strings> = {
         takeOver: 'Decide myself',
         bySupervisor: { allowed: 'Allowed by the supervisor', denied: 'Denied by the supervisor' },
         grave: { mass_delete: 'Mass deletion', drop_database: 'Dropping a database' },
-        graveHint: 'You decide these yourself; the supervisor does not answer them for you.',
+        graveHint: 'Destructive action: you can decide here or let the supervisor evaluate and allow/deny.',
         risks: {
             write: 'Edits files',
             delete: 'Deletes',
@@ -1657,7 +1668,7 @@ const en: Widen<Strings> = {
         presetLabels: {
             'custom-openai': 'Custom · OpenAI Compatible (/v1/chat/completions · relay / generic)',
             'custom-anthropic': 'Custom · Anthropic Compatible (/v1/messages · Claude / MiniMax)',
-            gemini: 'Custom · Google Gemini Compatible',
+            gemini: 'Google Gemini (Official / Gemini 4 Compatible)',
             ollama: 'Local · Ollama',
             deepseek: 'DeepSeek (Official)',
             'minimax-cn': 'MiniMax (China)',
@@ -1710,8 +1721,8 @@ const en: Widen<Strings> = {
         reviewers: { supervisor: 'The supervisor, for me (recommended)', user: 'I answer them myself' },
         reviewerHints: {
             supervisor:
-                'You read the results: the supervisor decides each approval by the task; mass deletion and dropping a database still need you',
-            user: 'Every approval comes to you',
+                'You read the results: the supervisor has full authority to allow or deny every approval (cross-directory, high-risk, mass deletion and database actions included)',
+            user: 'Every approval comes to you (or delegate full authority to the supervisor from any card)',
         },
         defaultEffort: 'Default thinking effort',
         softWindow: 'Context cap (tokens)',

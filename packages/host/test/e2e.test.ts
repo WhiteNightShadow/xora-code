@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -712,6 +712,39 @@ describe('custom models & stop-then-send resilience', () => {
                 ? true
                 : undefined;
         }, 'second turn to complete');
+        server.reset();
+    }, 30_000);
+
+    it('removes a project and its project threads while rehoming standalone chief chats to _default', async () => {
+        server.reset();
+        server.respondWith((req) => (req.method === 'POST' ? openaiText('ok') : undefined));
+        const { harness } = await setUp();
+        const { ui } = harness;
+        const repoDir = gitRepo();
+        const project = await ui.request('project.add', { path: repoDir });
+        const projectThread = await ui.request('thread.create', { projectId: project.id, title: 'Project chat' });
+        const chiefThread = await ui.request('chief.start', { text: 'Standalone chat' });
+        await waitFor(async () => {
+            const read = await ui.request('thread.read', { threadId: chiefThread.id });
+            return read.thread.status === 'idle' ? true : undefined;
+        }, 'chief turn to settle');
+
+        await ui.request('project.remove', { projectId: project.id });
+        expect(await ui.request('project.list', {})).toEqual([]);
+        const remainingThreads = await ui.request('thread.list', { includeArchived: true });
+        expect(remainingThreads.map((t) => t.id)).toEqual([chiefThread.id]);
+        expect(remainingThreads[0]?.projectId).toBe('_default');
+        expect(remainingThreads.some((t) => t.id === projectThread.id)).toBe(false);
+        expect(existsSync(repoDir)).toBe(true);
+
+        // Standalone chief thread still works after the project is removed.
+        const { turnId } = await ui.request('turn.start', { threadId: chiefThread.id, text: 'still working?' });
+        await waitFor(async () => {
+            const read = await ui.request('thread.read', { threadId: chiefThread.id });
+            return read.events.some((event) => event.kind === 'turn.completed' && event.turnId === turnId)
+                ? true
+                : undefined;
+        }, 'chief follow-up after project removal');
         server.reset();
     }, 30_000);
 });
